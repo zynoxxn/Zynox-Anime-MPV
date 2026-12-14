@@ -1,7 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { Anime, AnimeSeasonEntry, ZipDownloadPackage } from '../../types/anime';
 import { createAnime, getAnimeById, updateAnime, deleteAnime } from '../../lib/firestore/anime';
-import { getCmsGenres, getCmsTypes, getCmsLanguages, logAdminActivity } from '../../lib/firestore/cms';
+import {
+  getCmsGenres,
+  getCmsTypes,
+  getCmsLanguages,
+  logAdminActivity,
+  syncAnimeInClassicSection,
+} from '../../lib/firestore/cms';
 import { generateAnimeSeoMetadata, generateAnimeGoogleTags } from '../../lib/seo';
 import { useAuth } from '../../lib/auth';
 import { AdminLayout } from './AdminLayout';
@@ -94,6 +100,7 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
   const [isTrending, setIsTrending] = useState(false);
   const [isPopular, setIsPopular] = useState(false);
   const [isFeatured, setIsFeatured] = useState(false);
+  const [isClassic, setIsClassic] = useState(false);
   const [published, setPublished] = useState(true);
 
   // SEO
@@ -166,6 +173,7 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
             setIsTrending(Boolean(data.trending || data.isTrending));
             setIsPopular(Boolean(data.popular || data.isPopular));
             setIsFeatured(Boolean(data.featured || data.isFeatured));
+            setIsClassic(Boolean(data.classic || data.isClassic));
             setPublished(data.published !== false);
 
             if (data.seasonsList && data.seasonsList.length > 0) {
@@ -218,7 +226,8 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
       setIsTrending(false);
       setIsPopular(false);
       setIsFeatured(false);
-      setPublished(false);
+      setIsClassic(false);
+      setPublished(true);
       setSeasonsList([]);
       setDownloadUrl('');
       setDownloadBatchUrl('');
@@ -663,6 +672,8 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
       isPopular,
       featured: isFeatured,
       isFeatured,
+      classic: isClassic,
+      isClassic,
       published,
       seoTitle: metaTitle.trim() || undefined,
       metaTitle: metaTitle.trim() || undefined,
@@ -676,6 +687,7 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
     try {
       if (isEditMode && animeId) {
         await updateAnime(animeId, payload);
+        await syncAnimeInClassicSection(animeId, trimmedSlug, isClassic);
         await logAdminActivity(
           user?.uid || '',
           user?.email || '',
@@ -687,6 +699,7 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
         onShowMessage(`Saved "${trimmedTitle}".`);
       } else {
         const createdId = await createAnime(payload);
+        await syncAnimeInClassicSection(createdId || trimmedSlug, trimmedSlug, isClassic);
         await logAdminActivity(
           user?.uid || '',
           user?.email || '',
@@ -1221,6 +1234,16 @@ export const AdminAnimeFormView: React.FC<AdminAnimeFormViewProps> = ({
                   }}
                   label="Featured Spotlight"
                   description="Display badge and promote on homepage spotlight"
+                />
+
+                <AdminToggle
+                  checked={isClassic}
+                  onChange={(val) => {
+                    setIsClassic(val);
+                    markDirty();
+                  }}
+                  label="Classic Anime"
+                  description="Show this anime inside the Classic Anime section below Trending"
                 />
               </div>
             </AdminAccordion>

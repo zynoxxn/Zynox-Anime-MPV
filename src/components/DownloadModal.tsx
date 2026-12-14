@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Download, ExternalLink, HardDrive, ShieldCheck, Zap } from 'lucide-react';
+import { X, Download, ExternalLink, HardDrive, Zap } from 'lucide-react';
 import type { DownloadMirror } from '../lib/downloadRedirect';
 import { executeDownloadRedirect } from '../lib/downloadRedirect';
 
@@ -22,11 +22,6 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const handleDownloadClick = (url: string, quality: string) => {
-    executeDownloadRedirect(url, `${title} (${quality})`, onShowMessage);
-    onClose();
-  };
-
   const filteredMirrors = mirrors.filter((m) => {
     if (m.isEmbedPlayer) return false;
     const q = (m.quality || '').toLowerCase();
@@ -34,24 +29,37 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     return true;
   });
 
+  const handleDownloadClick = (mirror: DownloadMirror) => {
+    executeDownloadRedirect(mirror.url, `${title} (${mirror.quality})`, onShowMessage);
+    onClose();
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-[#07111F] border border-white/10 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl space-y-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#07111F] border border-white/10 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl space-y-4"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[#0E2444] text-[#3B9BFF] flex items-center justify-center">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-[#0E2444] text-[#3B9BFF] flex items-center justify-center shrink-0">
               <Download className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-white leading-snug">{title}</h3>
-              <p className="text-[11px] text-[#94A3B8]">{subtitle || 'Direct Download (720p & 1080p)'}</p>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-bold text-white leading-snug truncate">{title}</h3>
+              <p className="text-[11px] text-[#94A3B8]">
+                {subtitle || 'Direct Download (720p & 1080p)'}
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-[#94A3B8] hover:text-white rounded-lg hover:bg-[#16233D] transition-colors cursor-pointer"
+            className="p-1.5 text-[#94A3B8] hover:text-white rounded-lg hover:bg-[#16233D] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -74,7 +82,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                   rel="noopener noreferrer"
                   onClick={(e) => {
                     e.preventDefault();
-                    handleDownloadClick(mirror.url, mirror.quality);
+                    handleDownloadClick(mirror);
                   }}
                   className={`group flex items-center justify-between p-3 rounded-xl bg-[#0B1728] hover:bg-[#10243E] border border-[#1B2B45] ${
                     is720 ? 'hover:border-[#145349]' : 'hover:border-[#1E4B8A]'
@@ -133,7 +141,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="text-white hover:underline text-xs font-semibold px-2 py-1"
+            className="text-white hover:underline text-xs font-semibold px-2 py-1 cursor-pointer"
           >
             Close
           </button>

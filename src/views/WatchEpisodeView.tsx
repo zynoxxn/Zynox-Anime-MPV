@@ -12,6 +12,7 @@ import {
   incrementAnimeViews,
   isAnimeDeleted,
   isHentaiAnime,
+  applyLatestSeasonPoster,
 } from '../lib/firestore/anime';
 import {
   getEpisodeById,
@@ -45,6 +46,7 @@ import { ShareModal } from '../components/ShareModal';
 import { CommentSection } from '../components/community/CommentSection';
 import { AnimeCard } from '../components/AnimeCard';
 import { AdminSelect } from '../components/admin/AdminSelect';
+import { FastVideoPlayer } from '../components/FastVideoPlayer';
 import {
   executeDownloadRedirect,
   getAllEpisodeDownloadMirrors,
@@ -76,8 +78,9 @@ import {
   AlertTriangle,
   Loader2,
   RefreshCw,
-  FastForward,
   Monitor,
+  Moon,
+  Sun,
   Info,
   MoreHorizontal,
   Film,
@@ -144,7 +147,7 @@ function selectRelatedSeries(currentAnime: Anime | null, catalog: Anime[], limit
       return (Number(b.anime.rating) || 0) - (Number(a.anime.rating) || 0);
     });
 
-  return scored.slice(0, limit).map((item) => item.anime);
+  return scored.slice(0, limit).map((item) => applyLatestSeasonPoster(item.anime));
 }
 
 function findCachedAnimeSynchronously(rawSlug: string): Anime | null {
@@ -321,9 +324,10 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
     initialCache.anime?.id ? getAnimeWatchlistStatusCached(initialCache.anime.id) : null
   );
 
-  // Playback & Timing
-  const [currentTime, setCurrentTime] = useState<number>(0);
-  const [duration, setDuration] = useState<number>(1440);
+  // Playback & Timing (stored in refs so video playback NEVER triggers full-page re-renders)
+  const currentTimeRef = useRef<number>(0);
+  const durationRef = useRef<number>(1440);
+  const lastFlushedSecRef = useRef<number>(-1);
   const pendingSeekRef = useRef<number | null>(null);
 
   // UI Modes & Toggles (Default Episode list mode = 'grid')
@@ -333,13 +337,23 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
     } catch {}
     return false;
   });
-  const [autoplayNext] = useState<boolean>(() => {
+  const [autoplayNext, setAutoplayNextState] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('zynox_autoplay_next');
       return saved !== null ? saved === 'true' : true;
     } catch {}
     return true;
   });
+  const toggleAutoplayNext = useCallback(() => {
+    setAutoplayNextState((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('zynox_autoplay_next', String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+  const [lightsOut, setLightsOut] = useState<boolean>(false);
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const [viewMode, setViewModeState] = useState<'grid' | 'list'>(() => {
     try {
@@ -371,8 +385,6 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const activeEpisodeItemRef = useRef<HTMLElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const currentTimeRef = useRef<number>(0);
-  currentTimeRef.current = currentTime;
 
   // Populate and refresh Related Series whenever the active anime resolves
   useEffect(() => {
@@ -579,15 +591,15 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
               if (existingProgress && existingProgress.progress > 10 && !existingProgress.completed) {
                 const resumeSec = Math.floor(existingProgress.progress);
                 pendingSeekRef.current = resumeSec;
-                setCurrentTime(resumeSec);
-                if (existingProgress.duration) setDuration(existingProgress.duration);
+                currentTimeRef.current = resumeSec;
+                if (existingProgress.duration) durationRef.current = existingProgress.duration;
                 const mins = Math.floor(resumeSec / 60);
                 const secs = resumeSec % 60;
                 const formatted = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
                 onShowMessage?.(`Resumed from ${formatted}`);
               } else {
                 pendingSeekRef.current = null;
-                setCurrentTime(0);
+                currentTimeRef.current = 0;
               }
             }
           });
@@ -778,7 +790,18 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
     };
   }, [activeSource, useAlternateFrame, episode?.videoUrl]);
 
-  // Auto-clear player loading overlay so cross-origin embeds never hang
+  const streamOrigin = useMemo(() => {
+    if (!currentStreamUrl) return '';
+    try {
+      const parsed = new URL(currentStreamUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {}
+    return '';
+  }, [currentStreamUrl]);
+
+  // Auto-clear player loading overlay quickly so taps are never blocked
   useEffect(() => {
     if (!currentStreamUrl) {
       setPlayerLoading(false);
@@ -787,9 +810,9 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
     setPlayerLoading(true);
     const timeoutId = setTimeout(() => {
       setPlayerLoading(false);
-    }, isDirectVideo ? 6000 : 3500);
+    }, isDirectVideo ? 2500 : 1500);
     return () => clearTimeout(timeoutId);
-  }, [currentStreamUrl, isDirectVideo, episode?.id, safeServerIndex, selectedCategory, useAlternateFrame]);
+  }, [currentStreamUrl, isDirectVideo]);
 
   // Episode indices & Adjacent episodes
   const currentIndex = useMemo(() => {
@@ -802,42 +825,52 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
   const prevEpisode = currentIndex > 0 ? allEpisodes[currentIndex - 1] : null;
   const nextEpisode = currentIndex >= 0 && currentIndex < allEpisodes.length - 1 ? allEpisodes[currentIndex + 1] : null;
 
-  const flushProgress = (sec: number) => {
-    if (!anime?.id || !episode?.id) return;
-    const totalDur = duration || Number(episode.duration) * 60 || 1440;
-    saveWatchProgress(user?.uid || null, {
-      animeId: anime.id,
-      animeSlug: anime.slug,
-      animeTitle: anime.title,
-      animePoster: anime.poster,
-      episodeId: episode.id,
-      episodeNumber: episode.episodeNumber,
-      episodeTitle: episode.title,
-      progress: sec,
-      duration: totalDur,
-    });
+  const flushProgress = useCallback(
+    (sec: number) => {
+      if (!anime?.id || !episode?.id) return;
+      const totalDur = durationRef.current || Number(episode.duration) * 60 || 1440;
+      lastFlushedSecRef.current = Math.floor(sec);
+      saveWatchProgress(user?.uid || null, {
+        animeId: anime.id,
+        animeSlug: anime.slug,
+        animeTitle: anime.title,
+        animePoster: anime.poster,
+        episodeId: episode.id,
+        episodeNumber: episode.episodeNumber,
+        episodeTitle: episode.title,
+        progress: sec,
+        duration: totalDur,
+      });
 
-    if (totalDur > 0 && sec / totalDur >= 0.9 && !watchedEpNumbers.includes(episode.episodeNumber)) {
-      markEpisodeWatched(
-        user?.uid || null,
-        anime.id,
-        anime.slug,
-        anime.title,
-        anime.poster,
-        episode.id,
-        episode.episodeNumber,
-        episode.title
-      );
-      setWatchedEpNumbers((prev) => [...prev, episode.episodeNumber]);
-    }
-  };
+      if (totalDur > 0 && sec / totalDur >= 0.9 && !watchedEpNumbers.includes(episode.episodeNumber)) {
+        markEpisodeWatched(
+          user?.uid || null,
+          anime.id,
+          anime.slug,
+          anime.title,
+          anime.poster,
+          episode.id,
+          episode.episodeNumber,
+          episode.title
+        );
+        setWatchedEpNumbers((prev) =>
+          prev.includes(episode.episodeNumber) ? prev : [...prev, episode.episodeNumber]
+        );
+      }
+    },
+    [anime, episode, user?.uid, watchedEpNumbers]
+  );
 
   useEffect(() => {
     if (!anime?.id || !episode?.id) return;
+    lastFlushedSecRef.current = -1;
+    // Save progress only when playback actually advances (every 20s) to avoid background lag
     const interval = setInterval(() => {
       const sec = currentTimeRef.current > 0 ? currentTimeRef.current : 15;
-      flushProgress(sec);
-    }, 10000);
+      if (Math.abs(Math.floor(sec) - lastFlushedSecRef.current) >= 5) {
+        flushProgress(sec);
+      }
+    }, 20000);
 
     return () => {
       clearInterval(interval);
@@ -845,7 +878,40 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
         flushProgress(currentTimeRef.current);
       }
     };
-  }, [anime, episode, user?.uid, duration, watchedEpNumbers]);
+  }, [anime?.id, episode?.id, flushProgress]);
+
+  const handlePlayerTimeRefUpdate = useCallback((time: number, dur: number) => {
+    currentTimeRef.current = time;
+    if (dur > 0) durationRef.current = dur;
+  }, []);
+
+  const handlePlayerReady = useCallback(() => {
+    setPlayerLoading(false);
+  }, []);
+
+  const handlePlayerError = useCallback(() => {
+    setPlayerLoading(false);
+    setPlayerError(true);
+  }, []);
+
+  const handlePlayerEnded = useCallback(
+    (dur: number) => {
+      flushProgress(dur || durationRef.current);
+      if (autoplayNext && nextEpisode) {
+        setCountdownSeconds(5);
+      }
+    },
+    [autoplayNext, flushProgress, nextEpisode]
+  );
+
+  const handleSelectEpisodeItem = useCallback(
+    (ep: Episode) => {
+      if (!anime) return;
+      const s = ep.seasonNumber || ep.season || 1;
+      navigate(`/anime/${anime.slug}/episode/${ep.episodeNumber}?season=${s}`);
+    },
+    [anime, navigate]
+  );
 
   // Scroll active episode into view inside desktop sticky panel
   useEffect(() => {
@@ -991,14 +1057,14 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
           e.preventDefault();
           if (videoRef.current) {
             videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
-            setCurrentTime(videoRef.current.currentTime);
+            currentTimeRef.current = videoRef.current.currentTime;
           }
           break;
         case 'ArrowRight':
           e.preventDefault();
           if (videoRef.current) {
-            videoRef.current.currentTime = Math.min(videoRef.current.duration || duration, videoRef.current.currentTime + 10);
-            setCurrentTime(videoRef.current.currentTime);
+            videoRef.current.currentTime = Math.min(videoRef.current.duration || durationRef.current, videoRef.current.currentTime + 10);
+            currentTimeRef.current = videoRef.current.currentTime;
           }
           break;
         case 'f':
@@ -1014,6 +1080,37 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
             navigate(`/anime/${anime.slug}/episode/${nextEpisode.episodeNumber}?season=${s}`);
           }
           break;
+        case 'p':
+        case 'P':
+          e.preventDefault();
+          if (prevEpisode && anime) {
+            const s = prevEpisode.seasonNumber || prevEpisode.season || 1;
+            navigate(`/anime/${anime.slug}/episode/${prevEpisode.episodeNumber}?season=${s}`);
+          }
+          break;
+        case 'l':
+        case 'L':
+          e.preventDefault();
+          setLightsOut((prev) => !prev);
+          break;
+        case 't':
+        case 'T':
+          if (window.innerWidth >= 1024) {
+            e.preventDefault();
+            setTheaterMode((prev) => {
+              const next = !prev;
+              try {
+                localStorage.setItem('zynox_theater_mode', String(next));
+              } catch {}
+              return next;
+            });
+          }
+          break;
+        case 'Escape':
+          if (lightsOut) {
+            setLightsOut(false);
+          }
+          break;
         case 'm':
         case 'M':
           e.preventDefault();
@@ -1026,7 +1123,7 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nextEpisode, anime, duration]);
+  }, [nextEpisode, prevEpisode, anime, lightsOut]);
 
   useEffect(() => {
     if (countdownSeconds === null) return;
@@ -1046,34 +1143,29 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
     return () => clearTimeout(timer);
   }, [countdownSeconds, nextEpisode, anime]);
 
-  const showSkipIntro = useMemo(() => {
-    if (!episode?.introStart || !episode?.introEnd) return false;
-    return currentTime >= episode.introStart && currentTime <= episode.introEnd;
-  }, [currentTime, episode?.introStart, episode?.introEnd]);
-
-  const showSkipOutro = useMemo(() => {
-    if (!episode?.outroStart || !episode?.outroEnd) return false;
-    return currentTime >= episode.outroStart && currentTime <= episode.outroEnd;
-  }, [currentTime, episode?.outroStart, episode?.outroEnd]);
-
-  const handleSkipIntro = () => {
-    if (episode?.introEnd && videoRef.current) {
-      videoRef.current.currentTime = episode.introEnd + 1;
-      setCurrentTime(episode.introEnd + 1);
-    }
-  };
-
-  const handleSkipOutro = () => {
-    if (episode?.outroEnd && videoRef.current) {
-      videoRef.current.currentTime = episode.outroEnd + 1;
-      setCurrentTime(episode.outroEnd + 1);
-    }
-  };
+  const availableDownloadMirrors = useMemo(
+    () => (episode ? getAllEpisodeDownloadMirrors(episode, anime) : []),
+    [episode, anime]
+  );
+  const hasDownloadLinks = availableDownloadMirrors.length > 0;
 
   const handleOpenDownloadSheet = () => {
-    if (!episode) return;
-    const mirrors = getAllEpisodeDownloadMirrors(episode, anime);
-    setDownloadMirrors(mirrors);
+    if (!episode || availableDownloadMirrors.length === 0) return;
+
+    // If there is only 1 unique direct download URL, start direct download in 1 click
+    const uniqueDirectUrls = Array.from(
+      new Set(availableDownloadMirrors.filter((m) => !m.isEmbedPlayer && m.url).map((m) => m.url))
+    );
+    if (uniqueDirectUrls.length === 1) {
+      executeDownloadRedirect(
+        uniqueDirectUrls[0],
+        `${anime?.title || 'Anime'} - Episode ${episode.episodeNumber}`,
+        onShowMessage
+      );
+      return;
+    }
+
+    setDownloadMirrors(availableDownloadMirrors);
     setDownloadSheetOpen(true);
   };
 
@@ -1265,10 +1357,25 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
 
   return (
     <div className="min-h-screen bg-[#050A14] text-white pb-16 overflow-x-clip">
+      {streamOrigin && (
+        <>
+          <link rel="preconnect" href={streamOrigin} />
+          <link rel="dns-prefetch" href={streamOrigin} />
+        </>
+      )}
       {nextEpisode && (
         <link
           rel="prefetch"
           href={`/anime/${anime.slug}/episode/${nextEpisode.episodeNumber}?season=${nextEpisode.seasonNumber || 1}`}
+        />
+      )}
+
+      {/* Lights-Out Cinema Backdrop (click anywhere or press L / Esc to exit — no backdrop-blur for smooth video decode) */}
+      {lightsOut && (
+        <div
+          onClick={() => setLightsOut(false)}
+          aria-label="Exit lights-out mode"
+          className="fixed inset-0 bg-black/90 z-30 cursor-pointer"
         />
       )}
 
@@ -1297,6 +1404,25 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {/* Lights-Out Cinema Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => setLightsOut((prev) => !prev)}
+            title={lightsOut ? 'Turn lights on (L)' : 'Lights-out cinema mode (L)'}
+            className={`relative z-40 inline-flex items-center gap-1.5 h-9 px-3 rounded-full border text-xs font-semibold transition-colors duration-150 cursor-pointer shrink-0 whitespace-nowrap ${
+              lightsOut
+                ? 'bg-[#1E88FF] border-[#1E88FF] text-white shadow-lg shadow-[#1E88FF]/25'
+                : 'bg-[#0B1324] hover:bg-[#101A30] border-white/10 text-[#CBD5E1] hover:text-white'
+            }`}
+          >
+            {lightsOut ? (
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-[#1E88FF] shrink-0" />
+            )}
+            <span className="hidden sm:inline">{lightsOut ? 'Lights On' : 'Lights Out'}</span>
+          </button>
+
           {/* Theater Mode Toggle (Desktop >= 1024px) */}
           <button
             type="button"
@@ -1338,12 +1464,15 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
           {/* PLAYER & DETAILS COLUMN */}
           <div className="min-w-0 space-y-4">
             {/* 1. 16:9 VIDEO PLAYER CARD */}
-            <div className="watch-player-sticky-wrap">
+            <div className={`watch-player-sticky-wrap ${lightsOut ? 'relative z-40' : ''}`}>
               <div
                 ref={playerContainerRef}
-                className="watch-player-frame aspect-video w-full bg-black rounded-2xl overflow-hidden border border-white/10 relative select-none shadow-2xl"
+                style={{ contain: 'layout style paint' }}
+                className={`watch-player-frame aspect-video w-full bg-black rounded-2xl overflow-hidden border relative select-none ${
+                  lightsOut ? 'border-[#1E88FF]/40' : 'border-white/10'
+                }`}
               >
-                {/* Loading Overlay: Dimmed thumbnail 50% + 40px spinner */}
+                {/* Loading Overlay: Dimmed thumbnail 50% + spinner (pointer-events-none so taps pass straight through) */}
                 {(streamsRefreshing && !currentStreamUrl) ||
                 (playerLoading && !playerError && Boolean(currentStreamUrl)) ? (
                   <div className="absolute inset-0 bg-black flex items-center justify-center z-20 pointer-events-none">
@@ -1351,6 +1480,7 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                       <img
                         src={getOptimizedImageUrl(loadingThumb, { width: 960, fallbackType: 'banner' })}
                         alt=""
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="absolute inset-0 w-full h-full object-cover opacity-50"
                       />
@@ -1386,99 +1516,69 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                     </div>
                   </div>
                 ) : !currentStreamUrl ? null : isDirectVideo ? (
-                  <video
-                    key={`vid-${episode.id}-${safeServerIndex}-${useAlternateFrame}-${currentStreamUrl}`}
-                    ref={videoRef}
+                  <FastVideoPlayer
+                    key={`vid-${currentStreamUrl}`}
                     src={currentStreamUrl}
-                    controls
-                    playsInline
-                    autoPlay
-                    onLoadedMetadata={() => {
-                      if (videoRef.current && pendingSeekRef.current && pendingSeekRef.current > 0) {
-                        videoRef.current.currentTime = pendingSeekRef.current;
-                        pendingSeekRef.current = null;
-                      }
-                      setPlayerLoading(false);
-                    }}
-                    onLoadedData={() => setPlayerLoading(false)}
-                    onCanPlay={() => setPlayerLoading(false)}
-                    onPause={() => {
-                      if (videoRef.current) flushProgress(videoRef.current.currentTime);
-                    }}
-                    onError={() => {
-                      setPlayerLoading(false);
-                      setPlayerError(true);
-                    }}
-                    onTimeUpdate={() => {
-                      if (videoRef.current) {
-                        setCurrentTime(videoRef.current.currentTime);
-                        setDuration(videoRef.current.duration || 1440);
-                      }
-                    }}
-                    onEnded={() => {
-                      if (videoRef.current) flushProgress(videoRef.current.duration || duration);
-                      if (autoplayNext && nextEpisode) {
-                        setCountdownSeconds(5);
-                      }
-                    }}
-                    className="w-full h-full object-contain"
+                    poster={loadingThumb ? getOptimizedImageUrl(loadingThumb, { width: 960, fallbackType: 'banner' }) : undefined}
+                    initialTimeRef={pendingSeekRef}
+                    autoplayNext={autoplayNext}
+                    onToggleAutoplayNext={toggleAutoplayNext}
+                    onTimeRefUpdate={handlePlayerTimeRefUpdate}
+                    onPauseSave={flushProgress}
+                    onEnded={handlePlayerEnded}
+                    onReady={handlePlayerReady}
+                    onError={handlePlayerError}
+                    containerRef={playerContainerRef}
+                    videoRef={videoRef}
                   />
                 ) : (
                   <iframe
-                    key={`frm-${episode.id}-${safeServerIndex}-${useAlternateFrame}-${currentStreamUrl}`}
+                    key={`frm-${currentStreamUrl}`}
                     ref={iframeRef}
                     src={currentStreamUrl}
                     title={`Episode ${episode.episodeNumber} Stream`}
+                    loading="eager"
                     allowFullScreen
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    onLoad={() => setPlayerLoading(false)}
-                    onError={() => {
-                      setPlayerLoading(false);
-                      setPlayerError(true);
-                    }}
+                    onLoad={handlePlayerReady}
+                    onError={handlePlayerError}
                     className="w-full h-full border-0"
                   />
                 )}
 
-                {/* Bottom-Right Overlay Stack (Never covers native controls bar) */}
-                {(showSkipIntro || showSkipOutro || (countdownSeconds !== null && nextEpisode)) && (
-                  <div className="absolute bottom-14 sm:bottom-16 right-3 sm:right-4 z-20 flex flex-col items-end gap-2">
-                    {showSkipIntro && (
-                      <button
-                        type="button"
-                        onClick={handleSkipIntro}
-                        className="h-10 px-4 rounded-xl bg-[#1E88FF] hover:bg-[#1670D6] text-white text-xs font-semibold flex items-center gap-2 border border-white/20 shadow-lg transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                      >
-                        <FastForward className="w-4 h-4" />
-                        <span>Skip Intro</span>
-                      </button>
-                    )}
-
-                    {showSkipOutro && (
-                      <button
-                        type="button"
-                        onClick={handleSkipOutro}
-                        className="h-10 px-4 rounded-xl bg-[#1E88FF] hover:bg-[#1670D6] text-white text-xs font-semibold flex items-center gap-2 border border-white/20 shadow-lg transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                      >
-                        <FastForward className="w-4 h-4" />
-                        <span>Skip Outro</span>
-                      </button>
-                    )}
-
-                    {countdownSeconds !== null && nextEpisode && (
-                      <div className="bg-[#0B1324]/95 border border-white/15 rounded-xl px-3.5 py-2 flex items-center gap-3 shadow-lg">
-                        <span className="text-xs font-semibold text-white whitespace-nowrap">
-                          Next episode in {countdownSeconds}s
+                {/* Bottom-Right Auto-Next Countdown Overlay (No Skip Intro) */}
+                {countdownSeconds !== null && nextEpisode && (
+                  <div className="absolute bottom-14 sm:bottom-16 right-3 sm:right-4 z-20 flex flex-col items-end gap-2 max-w-[300px]">
+                    <div className="bg-[#0B1324]/95 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 shadow-2xl space-y-2.5 w-full">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#3B9BFF]">
+                          Up Next in {countdownSeconds}s
                         </span>
                         <button
                           type="button"
                           onClick={() => setCountdownSeconds(null)}
-                          className="text-xs font-semibold text-[#1E88FF] hover:underline cursor-pointer whitespace-nowrap"
+                          className="text-xs font-semibold text-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap"
                         >
                           Cancel
                         </button>
                       </div>
-                    )}
+                      <p className="text-xs font-semibold text-white line-clamp-1">
+                        EP {nextEpisode.episodeNumber}
+                        {nextEpisode.title ? ` · ${nextEpisode.title}` : ''}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const s = nextEpisode.seasonNumber || nextEpisode.season || 1;
+                          setCountdownSeconds(null);
+                          navigate(`/anime/${anime.slug}/episode/${nextEpisode.episodeNumber}?season=${s}`);
+                        }}
+                        className="w-full h-9 rounded-xl bg-[#1E88FF] hover:bg-[#1670D6] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-white" />
+                        <span>Play Next Now</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1489,13 +1589,36 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
               {/* 2. EPISODE INFO & ACTION CONTROLS CARD */}
               <section className="bg-[#0B1324] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
                 <div className="space-y-1 min-w-0">
-                  <div className="flex items-center flex-wrap gap-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#1E88FF]">
-                      EPISODE {episode.episodeNumber} OF {allEpisodes.length || anime.totalEpisodes || 1}
-                    </p>
-                    <span className="px-2 py-0.5 rounded-md bg-[#0E2444] border border-[#1E4B8A] text-[10px] font-bold text-[#3B9BFF] whitespace-nowrap">
-                      {resolvedDownloadAudioLabel}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center flex-wrap gap-2 min-w-0">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#1E88FF]">
+                        EPISODE {episode.episodeNumber} OF {allEpisodes.length || anime.totalEpisodes || 1}
+                      </p>
+                      <span className="px-2 py-0.5 rounded-md bg-[#0E2444] border border-[#1E4B8A] text-[10px] font-bold text-[#3B9BFF] whitespace-nowrap">
+                        {resolvedDownloadAudioLabel}
+                      </span>
+                    </div>
+
+                    {/* Clean Compact Auto-Next Switch aligned neatly in episode header */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoplayNext}
+                      onClick={toggleAutoplayNext}
+                      title="Automatically play next episode when finished"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#CBD5E1] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span className={autoplayNext ? 'text-[#3B9BFF]' : 'text-[#94A3B8]'}>
+                        Auto-Next
+                      </span>
+                      <span
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                          autoplayNext ? 'bg-[#1E88FF] justify-end' : 'bg-white/15 justify-start'
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white block" />
+                      </span>
+                    </button>
                   </div>
                   <h1 className="text-lg sm:text-xl font-bold text-white leading-snug line-clamp-2">
                     {episode.title || anime.title}
@@ -1548,16 +1671,18 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleOpenDownloadSheet}
-                    title="Download episode"
-                    aria-label="Download episode"
-                    className="h-10 px-4 rounded-xl bg-[#101A30] hover:bg-[#0E2444] border border-[#223250] hover:border-[#1E88FF] text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                  >
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>Download</span>
-                  </button>
+                  {hasDownloadLinks && (
+                    <button
+                      type="button"
+                      onClick={handleOpenDownloadSheet}
+                      title="Download episode"
+                      aria-label="Download episode"
+                      className="h-10 px-4 rounded-xl bg-[#101A30] hover:bg-[#0E2444] border border-[#223250] hover:border-[#1E88FF] text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>Download</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Action Row 2: Watchlist pill + Favorite, Share, Mark Watched, Report icon buttons */}
@@ -1625,6 +1750,55 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                     <Flag className="w-4 h-4 shrink-0" />
                   </button>
                 </div>
+
+                {/* UP NEXT PREVIEW BAR (Quick binge jump when next episode exists) */}
+                {nextEpisode && (
+                  <div
+                    onClick={() => {
+                      const s = nextEpisode.seasonNumber || nextEpisode.season || 1;
+                      navigate(`/anime/${anime.slug}/episode/${nextEpisode.episodeNumber}?season=${s}`);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        const s = nextEpisode.seasonNumber || nextEpisode.season || 1;
+                        navigate(`/anime/${anime.slug}/episode/${nextEpisode.episodeNumber}?season=${s}`);
+                      }
+                    }}
+                    className="group/next flex items-center gap-3 p-2.5 rounded-xl bg-[#101A30]/90 hover:bg-[#14223E] border border-white/10 hover:border-[#1E88FF]/50 transition-all cursor-pointer"
+                  >
+                    <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-[#050A14] shrink-0 border border-white/10">
+                      <img
+                        src={getOptimizedImageUrl(
+                          nextEpisode.thumbnail || anime.banner || activeSeasonPoster || anime.poster,
+                          { width: 240, fallbackType: 'banner' }
+                        )}
+                        alt={`Episode ${nextEpisode.episodeNumber}`}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/next:scale-105 transition-transform duration-200"
+                      />
+                      <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                        <span className="w-7 h-7 rounded-full bg-[#1E88FF]/95 flex items-center justify-center shadow-md">
+                          <Play className="w-3.5 h-3.5 fill-white text-white ml-0.5" />
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#3B9BFF]">
+                        Up Next · S{nextEpisode.seasonNumber || nextEpisode.season || 1} EP {nextEpisode.episodeNumber}
+                      </p>
+                      <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover/next:text-[#3B9BFF] transition-colors">
+                        {nextEpisode.title || `Episode ${nextEpisode.episodeNumber}`}
+                      </p>
+                    </div>
+
+                    <ChevronRight className="w-4 h-4 text-[#94A3B8] group-hover/next:text-white group-hover/next:translate-x-0.5 transition-all shrink-0 mr-1" />
+                  </div>
+                )}
               </section>
 
               {/* 3. AUTHORIZED STREAMS CARD */}
@@ -1741,10 +1915,7 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                   selectedRangeIndex={selectedRangeIndex}
                   setSelectedRangeIndex={setSelectedRangeIndex}
                   fallbackPoster={activeSeasonPoster}
-                  onSelectEpisode={(ep) => {
-                    const s = ep.seasonNumber || ep.season || 1;
-                    navigate(`/anime/${anime.slug}/episode/${ep.episodeNumber}?season=${s}`);
-                  }}
+                  onSelectEpisode={handleSelectEpisodeItem}
                   activeRef={activeEpisodeItemRef}
                 />
               </div>
@@ -1822,10 +1993,7 @@ export const WatchEpisodeView: React.FC<WatchEpisodeViewProps> = ({
                 selectedRangeIndex={selectedRangeIndex}
                 setSelectedRangeIndex={setSelectedRangeIndex}
                 fallbackPoster={activeSeasonPoster}
-                onSelectEpisode={(ep) => {
-                  const s = ep.seasonNumber || ep.season || 1;
-                  navigate(`/anime/${anime.slug}/episode/${ep.episodeNumber}?season=${s}`);
-                }}
+                onSelectEpisode={handleSelectEpisodeItem}
                 activeRef={activeEpisodeItemRef}
               />
             </div>
@@ -1968,7 +2136,7 @@ interface EpisodeListSectionProps {
   activeRef: React.RefObject<HTMLElement | null>;
 }
 
-const EpisodeListSection: React.FC<EpisodeListSectionProps> = ({
+const EpisodeListSection: React.FC<EpisodeListSectionProps> = React.memo(({
   totalEpisodeCount,
   allEpisodes,
   currentEpisodeNumber,
@@ -2188,4 +2356,4 @@ const EpisodeListSection: React.FC<EpisodeListSectionProps> = ({
       )}
     </section>
   );
-};
+});

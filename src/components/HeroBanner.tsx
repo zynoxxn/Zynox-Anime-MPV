@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import type { Anime } from '../types/anime';
 import type { CmsHeroBanner } from '../types/cms';
 import type { WatchProgress } from '../types/library';
-import { Play, Plus, Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Play, Plus, Check, ChevronLeft, ChevronRight, Star } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import {
   getAnimeWatchlistStatusCached,
@@ -273,13 +273,14 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     return slug ? `/anime/${encodeURIComponent(slug)}` : '/browse';
   })();
 
+  // Existing watch progress for smart Resume CTA
+  const existingProgress =
+    (activeAnimeKey && progressLookup.get(activeAnimeKey.toLowerCase())) ||
+    (slug && progressLookup.get(slug.toLowerCase())) ||
+    null;
+
   // Play URL (continue episode if watch history exists, otherwise watch ep 1 or admin watch url)
   const playUrl = (() => {
-    const existingProgress =
-      (activeAnimeKey && progressLookup.get(activeAnimeKey.toLowerCase())) ||
-      (slug && progressLookup.get(slug.toLowerCase())) ||
-      null;
-
     if (existingProgress && existingProgress.episodeNumber) {
       const targetSlug = existingProgress.animeSlug || slug;
       if (targetSlug) {
@@ -306,14 +307,25 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     return '/browse';
   })();
 
-  // Respect custom admin button label while keeping compact "Play" for default labels
+  // Clean inline metadata values (unboxed, scannable)
+  const heroRating = Number(activeItem.rating || matchedCatalogAnime?.rating || 0);
+  const heroYear = activeItem.year || matchedCatalogAnime?.year || null;
+  const heroAudio =
+    activeItem.audioLanguage ||
+    matchedCatalogAnime?.audioLanguage ||
+    (Array.isArray(matchedCatalogAnime?.audioTags) && matchedCatalogAnime.audioTags[0]) ||
+    '';
+
+  // Smart primary CTA: show Resume EP X when user already started watching this title
   const rawBtnText = typeof activeItem.buttonText === 'string' ? activeItem.buttonText.trim() : '';
   const playButtonLabel =
-    rawBtnText &&
-    rawBtnText.toLowerCase() !== 'watch now' &&
-    rawBtnText.toLowerCase() !== 'watch episode 1'
-      ? rawBtnText
-      : 'Play';
+    existingProgress && existingProgress.episodeNumber
+      ? `Resume EP ${existingProgress.episodeNumber}`
+      : rawBtnText &&
+          rawBtnText.toLowerCase() !== 'watch now' &&
+          rawBtnText.toLowerCase() !== 'watch episode 1'
+        ? rawBtnText
+        : 'Watch Now';
 
   const handleToggleMyList = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -487,20 +499,40 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
       {/* 3. Content Column (single flex column, justify-end, 16px phone / 32px+ desktop, bottom 28px, gap 10px) */}
       <div className="relative z-20 max-w-[1600px] mx-auto w-full h-full flex flex-col justify-end gap-[10px] px-4 md:px-8 lg:px-10 pt-20 pb-[28px]">
-        {/* 1) Title */}
+        {/* 1) Clean Unboxed Metadata Line (Rating · Year · Audio) */}
+        {(heroRating > 0 || heroYear || heroAudio) && (
+          <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[12px] sm:text-[13px] font-semibold text-[#CBD5E1] tracking-wide">
+            {heroRating > 0 && (
+              <span className="inline-flex items-center gap-1 text-amber-400 tabular-nums">
+                <Star className="w-3.5 h-3.5 fill-amber-400 shrink-0" />
+                <span>{heroRating.toFixed(1)}</span>
+              </span>
+            )}
+            {heroRating > 0 && (heroYear || heroAudio) && (
+              <span className="text-white/35" aria-hidden="true">·</span>
+            )}
+            {heroYear && <span className="tabular-nums">{heroYear}</span>}
+            {heroYear && heroAudio && (
+              <span className="text-white/35" aria-hidden="true">·</span>
+            )}
+            {heroAudio && <span className="text-[#3B9BFF]">{heroAudio}</span>}
+          </div>
+        )}
+
+        {/* 2) Title */}
         <h1
           style={{
             fontSize: 'clamp(1.75rem, 3.6vw, 3.25rem)',
-            textShadow: '0 2px 12px rgba(0,0,0,0.6)',
+            textShadow: '0 2px 14px rgba(0,0,0,0.65)',
           }}
-          className="font-bold text-white tracking-tight leading-[1.12] line-clamp-2 max-w-2xl break-words"
+          className="font-extrabold text-white tracking-tight leading-[1.1] line-clamp-2 max-w-2xl break-words"
         >
           {title}
         </h1>
 
-        {/* 2) Genres Line (plain text, first 3 genres, single line truncate) */}
+        {/* 3) Genres Line (plain text, first 3 genres, single line truncate) */}
         {genresLine && (
-          <p className="text-[14px] text-[#CBD5E1] truncate max-w-xl leading-snug">
+          <p className="text-[13px] sm:text-[14px] text-[#CBD5E1]/90 truncate max-w-xl leading-snug">
             {genresLine}
           </p>
         )}
@@ -553,7 +585,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             </button>
           </div>
 
-          {/* Slide Dots — right-aligned on same row, or own right-aligned row below if <360px */}
+          {/* Slide Indicators with animated progress fill — right-aligned */}
           {displaySlides.length > 1 && (
             <div
               className="flex items-center gap-[6px] ml-auto shrink-0 max-[359px]:w-full max-[359px]:justify-end"
@@ -572,14 +604,22 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                       e.stopPropagation();
                       setCurrentIndex(i);
                     }}
-                    className={`h-[6px] rounded-full transition-all duration-300 cursor-pointer shrink-0 ${
+                    className={`relative h-[6px] rounded-full overflow-hidden transition-all duration-300 cursor-pointer shrink-0 ${
                       isActive
-                        ? 'w-[18px] bg-[#1E88FF]'
-                        : 'w-[6px] bg-white/40 hover:bg-white/70'
+                        ? 'w-[28px] bg-white/25'
+                        : 'w-[7px] bg-white/35 hover:bg-white/65'
                     }`}
                     title={`Slide ${i + 1}`}
                     aria-label={`Go to slide ${i + 1}`}
-                  />
+                  >
+                    {isActive && (
+                      <span
+                        key={`progress-${currentIndex}`}
+                        style={{ animationPlayState: isPaused ? 'paused' : 'running' }}
+                        className="absolute inset-0 rounded-full bg-[#1E88FF] animate-hero-progress"
+                      />
+                    )}
+                  </button>
                 );
               })}
             </div>

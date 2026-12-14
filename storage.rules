@@ -1,32 +1,40 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Public read access so normal visitors can display posters and banners throughout ZYNOX Anime
-    match /{allPaths=**} {
-      allow read: if true;
-    }
-
     // Helper function: Checks if the user is an authorized ZYNOX Anime administrator
+    // Requires verified email for the primary super-admin address
     function isAdmin() {
       return request.auth != null && (
-        (request.auth.token.email != null && (
-          request.auth.token.email == 'zairoxmax2.0@gmail.com' ||
-          request.auth.token.email.lower() == 'zairoxmax2.0@gmail.com'
-        )) ||
+        (request.auth.token.email != null &&
+         request.auth.token.email_verified == true &&
+         request.auth.token.email.lower() == 'zairoxmax2.0@gmail.com') ||
         request.auth.token.admin == true ||
-        request.auth.token.role == 'admin'
+        request.auth.token.role in ['admin', 'super_admin']
       );
     }
 
-    // ZYNOX Anime storage structure:
+    // Allowed raster image types only (explicitly excludes image/svg+xml to prevent active script payloads)
+    function isAllowedImage() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size < 12 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|avif)');
+    }
+
+    // Default deny writes everywhere outside /zynox-anime/
+    match /{allPaths=**} {
+      allow read: if false;
+      allow write: if false;
+    }
+
+    // ZYNOX Anime public media assets:
     // /zynox-anime/posters/{animeId}/{filename}
     // /zynox-anime/banners/{animeId}/{filename}
-    // Only authenticated and authorized admins can upload, replace, or delete images.
+    // Publicly readable for visitors; strictly admin-only validated raster uploads & deletes.
     match /zynox-anime/{allPaths=**} {
       allow read: if true;
-      allow write: if isAdmin() &&
-        request.resource.size < 12 * 1024 * 1024 &&
-        request.resource.contentType.matches('image/.*');
+      allow create, update: if isAdmin() && isAllowedImage();
       allow delete: if isAdmin();
     }
   }

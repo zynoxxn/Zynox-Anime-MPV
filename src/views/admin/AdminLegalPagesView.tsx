@@ -58,39 +58,192 @@ const LEGAL_PAGES: LegalDef[] = [
   { key: 'communityGuidelines', label: 'Community Guidelines', publicPath: '/guidelines', description: 'Comment etiquette, spoiler tagging, and moderation rules' },
 ];
 
-// Simple, secure client-side markdown to sanitized HTML renderer
-function renderMarkdownToHtml(markdown: string): string {
-  if (!markdown) return '';
-  // 1. Escape HTML tags
-  let html = markdown
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-
-  // 2. Headers
-  html = html.replace(/^### (.*$)/gim, '<h3 class="text-base font-bold text-white mt-4 mb-2">$1</h3>');
-  html = html.replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold text-white mt-5 mb-2.5 pb-1 border-b border-white/10">$1</h2>');
-  html = html.replace(/^# (.*$)/gim, '<h1 class="text-xl font-black text-white mt-6 mb-3 pb-2 border-b border-white/15">$1</h1>');
-
-  // 3. Blockquotes
-  html = html.replace(/^\> (.*$)/gim, '<blockquote class="border-l-2 border-[#1E88FF] pl-3 py-1 my-2 bg-white/5 text-[#CBD5E1] italic text-xs">$1</blockquote>');
-
-  // 4. Bold and Italic
-  html = html.replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-white">$1</strong>');
-  html = html.replace(/\*(.*?)\*/gim, '<em class="italic text-[#E2E8F0]">$1</em>');
-
-  // 5. Links
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-[#1E88FF] hover:underline">$1</a>');
-
-  // 6. Lists
-  html = html.replace(/^\s*\-\s(.*$)/gim, '<li class="ml-4 list-disc text-xs text-[#94A3B8] my-1">$1</li>');
-  html = html.replace(/^\s*\d+\.\s(.*$)/gim, '<li class="ml-4 list-decimal text-xs text-[#94A3B8] my-1">$1</li>');
-
-  // 7. Paragraphs
-  html = html.replace(/\n\n+/g, '</p><p class="text-xs text-[#94A3B8] leading-relaxed my-2.5">');
-
-  return `<p class="text-xs text-[#94A3B8] leading-relaxed my-2.5">${html}</p>`;
+// Strict URL allowlist for markdown links to block javascript:/data:/vbscript: execution
+function sanitizeMarkdownHref(rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('data:') ||
+    lower.includes('javascript%3a') ||
+    lower.includes('data%3a')
+  ) {
+    return null;
+  }
+  if (trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') ? null : trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
+
+// Pure React inline formatter for **bold**, *italic*, and [label](url) without raw HTML injection
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const tokens: React.ReactNode[] = [];
+  const pattern = /(\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+
+    if (match[2] !== undefined && match[3] !== undefined) {
+      const safeHref = sanitizeMarkdownHref(match[3]);
+      if (safeHref) {
+        const isExternal = safeHref.startsWith('http://') || safeHref.startsWith('https://');
+        tokens.push(
+          <a
+            key={`${keyPrefix}-link-${idx++}`}
+            href={safeHref}
+            target={isExternal ? '_blank' : undefined}
+            rel={isExternal ? 'noopener noreferrer' : undefined}
+            className="text-[#1E88FF] hover:underline"
+          >
+            {match[2]}
+          </a>
+        );
+      } else {
+        tokens.push(
+          <span key={`${keyPrefix}-blocked-${idx++}`} className="text-[#94A3B8]">
+            {match[2]}
+          </span>
+        );
+      }
+    } else if (match[4] !== undefined) {
+      tokens.push(
+        <strong key={`${keyPrefix}-bold-${idx++}`} className="font-bold text-white">
+          {match[4]}
+        </strong>
+      );
+    } else if (match[5] !== undefined) {
+      tokens.push(
+        <em key={`${keyPrefix}-italic-${idx++}`} className="italic text-[#E2E8F0]">
+          {match[5]}
+        </em>
+      );
+    }
+
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+
+  return tokens;
+}
+
+const SafeMarkdownPreview: React.FC<{ markdown: string }> = ({ markdown }) => {
+  if (!markdown.trim()) {
+    return <p className="text-xs text-[#94A3B8] italic">Nothing to preview yet.</p>;
+  }
+
+  const lines = markdown.split(/\r?\n/);
+  const elements: React.ReactNode[] = [];
+  let listItems: { type: 'ul' | 'ol'; items: string[] } | null = null;
+
+  const flushList = (keyIdx: number) => {
+    if (!listItems) return;
+    if (listItems.type === 'ul') {
+      elements.push(
+        <ul key={`ul-${keyIdx}`} className="ml-4 list-disc space-y-1 my-2">
+          {listItems.items.map((item, i) => (
+            <li key={i} className="text-xs text-[#94A3B8]">
+              {renderInlineMarkdown(item, `ul-${keyIdx}-${i}`)}
+            </li>
+          ))}
+        </ul>
+      );
+    } else {
+      elements.push(
+        <ol key={`ol-${keyIdx}`} className="ml-4 list-decimal space-y-1 my-2">
+          {listItems.items.map((item, i) => (
+            <li key={i} className="text-xs text-[#94A3B8]">
+              {renderInlineMarkdown(item, `ol-${keyIdx}-${i}`)}
+            </li>
+          ))}
+        </ol>
+      );
+    }
+    listItems = null;
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(idx);
+      return;
+    }
+
+    const bulletMatch = line.match(/^-\s+(.*)$/);
+    if (bulletMatch) {
+      if (listItems && listItems.type !== 'ul') flushList(idx);
+      if (!listItems) listItems = { type: 'ul', items: [] };
+      listItems.items.push(bulletMatch[1]);
+      return;
+    }
+
+    const numMatch = line.match(/^\d+\.\s+(.*)$/);
+    if (numMatch) {
+      if (listItems && listItems.type !== 'ol') flushList(idx);
+      if (!listItems) listItems = { type: 'ol', items: [] };
+      listItems.items.push(numMatch[1]);
+      return;
+    }
+
+    flushList(idx);
+
+    if (line.startsWith('### ')) {
+      elements.push(
+        <h3 key={`h3-${idx}`} className="text-base font-bold text-white mt-4 mb-2">
+          {renderInlineMarkdown(line.slice(4), `h3-${idx}`)}
+        </h3>
+      );
+    } else if (line.startsWith('## ')) {
+      elements.push(
+        <h2 key={`h2-${idx}`} className="text-lg font-bold text-white mt-5 mb-2.5 pb-1 border-b border-white/10">
+          {renderInlineMarkdown(line.slice(3), `h2-${idx}`)}
+        </h2>
+      );
+    } else if (line.startsWith('# ')) {
+      elements.push(
+        <h1 key={`h1-${idx}`} className="text-xl font-black text-white mt-6 mb-3 pb-2 border-b border-white/15">
+          {renderInlineMarkdown(line.slice(2), `h1-${idx}`)}
+        </h1>
+      );
+    } else if (line.startsWith('> ')) {
+      elements.push(
+        <blockquote
+          key={`bq-${idx}`}
+          className="border-l-2 border-[#1E88FF] pl-3 py-1 my-2 bg-white/5 text-[#CBD5E1] italic text-xs"
+        >
+          {renderInlineMarkdown(line.slice(2), `bq-${idx}`)}
+        </blockquote>
+      );
+    } else {
+      elements.push(
+        <p key={`p-${idx}`} className="text-xs text-[#94A3B8] leading-relaxed my-2.5">
+          {renderInlineMarkdown(line, `p-${idx}`)}
+        </p>
+      );
+    }
+  });
+
+  flushList(lines.length);
+  return <div className="max-w-none">{elements}</div>;
+};
 
 export const AdminLegalPagesView: React.FC<AdminLegalPagesViewProps> = ({
   navigate,
@@ -492,15 +645,10 @@ export const AdminLegalPagesView: React.FC<AdminLegalPagesViewProps> = ({
                 </div>
               )}
 
-              {/* Editor Area or Live HTML Preview */}
+              {/* Editor Area or Live Safe Preview */}
               {showPreview ? (
                 <div className="bg-[#050A14] border border-white/10 rounded-[10px] p-5 min-h-[380px] max-h-[550px] overflow-y-auto">
-                  <div
-                    className="prose prose-invert max-w-none text-xs text-[#94A3B8]"
-                    dangerouslySetInnerHTML={{
-                      __html: renderMarkdownToHtml(textMap[selectedKey] || ''),
-                    }}
-                  />
+                  <SafeMarkdownPreview markdown={textMap[selectedKey] || ''} />
                 </div>
               ) : (
                 <textarea

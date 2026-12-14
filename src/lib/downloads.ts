@@ -49,7 +49,9 @@ export function detectHostName(url: string, fallback = 'Direct Cloud'): string {
     if (hostname.includes('mp4upload')) return 'Mp4Upload';
     if (hostname.includes('gofile')) return 'Gofile';
     if (hostname.includes('dropbox')) return 'Dropbox';
-    if (hostname.includes('short.ink') || hostname.includes('abyss')) return 'Abyss HighSpeed';
+    if (hostname.includes('short.ink') || hostname.includes('short.icu') || hostname.includes('abyss')) {
+      return 'Abyss Download';
+    }
     if (hostname.includes('telegram') || hostname.includes('t.me')) return 'Telegram';
     return hostname || fallback;
   } catch {

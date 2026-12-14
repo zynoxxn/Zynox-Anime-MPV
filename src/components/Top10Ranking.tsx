@@ -7,7 +7,11 @@ import {
   POSTER_IMAGE_SIZES,
   FALLBACK_ANIME_POSTER,
 } from '../lib/image-optimizer';
-import { cleanAnimeTitle, getAnimeUploadTimestamp } from '../lib/firestore/anime';
+import {
+  cleanAnimeTitle,
+  getAnimeUploadTimestamp,
+  getLatestSeasonPoster,
+} from '../lib/firestore/anime';
 import { formatCardAudioLabel, formatCardEpisodesBadge } from '../lib/format-meta';
 
 interface Top10RankingProps {
@@ -149,8 +153,9 @@ export const Top10Ranking: React.FC<Top10RankingProps> = ({
           {rankedItems.map((anime, idx) => {
             const rank = idx + 1;
             const isTen = rank === 10;
-            const posterUrl = getOptimizedImageUrl(anime.poster, { width: 240, fallbackType: 'poster' });
-            const posterSrcSet = getOptimizedPosterSrcSet(anime.poster);
+            const displayPoster = getLatestSeasonPoster(anime);
+            const posterUrl = getOptimizedImageUrl(displayPoster, { width: 240, fallbackType: 'poster' });
+            const posterSrcSet = getOptimizedPosterSrcSet(displayPoster);
             const ratingValue = anime.rating ? Number(anime.rating).toFixed(1) : '8.5';
             const audioLabel = formatCardAudioLabel(anime);
             const epBadge = formatCardEpisodesBadge(anime);
@@ -190,7 +195,7 @@ export const Top10Ranking: React.FC<Top10RankingProps> = ({
 
                   {/* 2:3 Poster (same clamp as slider cards, radius 10px, z-10 overlapping numeral ~30%) */}
                   <div className="relative z-10 w-[clamp(96px,26vw,120px)] sm:w-[132px] lg:w-[160px] aspect-[2/3] rounded-[10px] overflow-hidden bg-[#0B1324] border border-white/10 group-hover:border-[#1E88FF]/60 transition-colors duration-150">
-                    {anime.poster ? (
+                    {displayPoster ? (
                       <img
                         src={posterUrl}
                         srcSet={posterSrcSet}
@@ -224,14 +229,21 @@ export const Top10Ranking: React.FC<Top10RankingProps> = ({
                       />
                     )}
 
-                    {/* Total Episodes Badge at Bottom-Right Corner */}
-                    <span
-                      aria-label={epBadge.prefix ? `${epBadge.count} total episodes` : epBadge.fullLabel}
-                      className="absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-[3px] px-1.5 py-[2px] rounded-[5px] bg-[#050A14] border border-[#243B61] text-[10px] font-bold leading-[13px] tracking-tight text-white shadow-[0_2px_6px_rgba(0,0,0,0.85)] pointer-events-none"
+                    {/* Season & Total Episodes as two separate boxes at Bottom-Right Corner */}
+                    <div
+                      aria-label={epBadge.fullLabel}
+                      className="absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 pointer-events-none"
                     >
-                      {epBadge.prefix && <span className="text-[#3B9BFF]">{epBadge.prefix}</span>}
-                      <span className="tabular-nums">{epBadge.count}</span>
-                    </span>
+                      {epBadge.seasonLabel && (
+                        <span className="inline-flex items-center px-1.5 py-[2px] rounded-[5px] bg-[#0B192E] border border-[#243B61] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-[#E2E8F0] tabular-nums shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+                          {epBadge.seasonLabel}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-[2.5px] px-1.5 py-[2px] rounded-[5px] bg-[#050A14] border border-[#1E4B8A] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-white shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+                        {epBadge.prefix && <span className="text-[#3B9BFF]">{epBadge.prefix}</span>}
+                        <span className="tabular-nums">{epBadge.count}</span>
+                      </span>
+                    </div>
                   </div>
                 </div>
 

@@ -55,7 +55,7 @@ body {
   min-height: 100svh;
   background-color: var(--bg-page);
   color: var(--text-primary);
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   margin: 0;
   padding: 0;
   padding-top: env(safe-area-inset-top, 0px);
@@ -120,7 +120,7 @@ a:focus:not(:focus-visible),
   }
 }
 
-/* Subtle Ambient Glow Background (no forced GPU layer to avoid mobile tile tearing) */
+/* Subtle Ambient Glow Background (disabled on watch page for smooth mobile video decoding) */
 .bg-ambient-layer {
   position: fixed;
   inset: 0;
@@ -129,6 +129,10 @@ a:focus:not(:focus-visible),
   background-image:
     radial-gradient(circle at 50% 0%, rgba(30, 136, 255, 0.06) 0%, transparent 55%),
     radial-gradient(circle at 100% 20%, rgba(30, 136, 255, 0.03) 0%, transparent 45%);
+}
+
+body.watching-episode .bg-ambient-layer {
+  display: none;
 }
 
 /* Custom sleek scrollbar */
@@ -172,6 +176,21 @@ a:focus:not(:focus-visible),
 
 .animate-shimmer {
   animation: shimmer 1.8s infinite cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Smooth Hero Carousel Slide Progress Fill */
+@keyframes heroProgressFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-hero-progress {
+  transform-origin: left center;
+  animation: heroProgressFill 6s linear forwards;
 }
 
 /* Mobile landscape fullscreen on Watch Page hides all non-player UI */

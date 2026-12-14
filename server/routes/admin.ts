@@ -1,7 +1,10 @@
 import { Router } from 'express';
+import * as crypto from 'crypto';
+import * as path from 'path';
 import {
   authenticateUser,
   requireAdmin,
+  requireSuperAdmin,
   getAdminAuth,
   getAdminDb,
   getAdminStorageBucket,
@@ -16,6 +19,71 @@ const router = Router();
 // Apply authentication and strict admin check to all /api/admin routes
 router.use(authenticateUser);
 router.use(requireAdmin);
+
+const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+/**
+ * Resolves a target user's real email from Firebase Auth / Firestore on the server
+ * so callers cannot bypass primary super-admin protection by omitting targetEmail.
+ */
+async function isTargetProtectedSuperAdmin(targetUid: string, suppliedEmail?: string): Promise<boolean> {
+  const primaryLower = PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+  if (typeof suppliedEmail === 'string' && suppliedEmail.toLowerCase().trim() === primaryLower) {
+    return true;
+  }
+
+  try {
+    const authUser = await getAdminAuth().getUser(targetUid);
+    if ((authUser.email || '').toLowerCase().trim() === primaryLower) {
+      return true;
+    }
+  } catch {
+    // Fall back to Firestore check
+  }
+
+  try {
+    const userDoc = await getAdminDb().collection('users').doc(targetUid).get();
+    if (userDoc.exists) {
+      const data = userDoc.data();
+      if (
+        (data?.email || '').toLowerCase().trim() === primaryLower ||
+        data?.role === 'super_admin'
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore lookup failure
+  }
+
+  return false;
+}
+
+/**
+ * Verifies raw file magic bytes match the declared image MIME type (prevents disguised payloads).
+ */
+function matchesImageMagicBytes(buffer: Buffer, contentType: string): boolean {
+  if (buffer.length < 12) return false;
+  const lower = contentType.toLowerCase();
+  if (lower === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (lower === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    );
+  }
+  if (lower === 'image/webp') {
+    return (
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
 
 /**
  * GET /api/admin/verify
@@ -34,20 +102,20 @@ router.get('/verify', (req: AuthenticatedRequest, res) => {
  * Assigns a user role (user, moderator, admin).
  * Synchronizes Firebase Auth Custom Claims for real-time claim propagation.
  */
-router.post('/users/role', async (req: AuthenticatedRequest, res) => {
+router.post('/users/role', requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
   const { targetUid, role, targetEmail } = req.body;
 
-  if (!targetUid || typeof targetUid !== 'string') {
-    return res.status(400).json({ error: 'targetUid is required.' });
+  if (!targetUid || typeof targetUid !== 'string' || !SAFE_UID_REGEX.test(targetUid)) {
+    return res.status(400).json({ error: 'Valid targetUid is required.' });
   }
 
-  const validRoles = ['user', 'moderator', 'admin'];
+  const validRoles = ['user', 'editor', 'moderator', 'admin'];
   if (!role || !validRoles.includes(role)) {
     return res.status(400).json({ error: `Invalid role. Must be one of: ${validRoles.join(', ')}` });
   }
 
-  // Prevent demoting primary super admin
-  if (targetEmail?.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase() && role !== 'admin') {
+  // Server-verified check: prevent demoting primary super admin
+  if ((await isTargetProtectedSuperAdmin(targetUid, targetEmail)) && role !== 'admin') {
     return res.status(403).json({ error: 'Cannot revoke privileges from primary super administrator.' });
   }
 
@@ -67,6 +135,8 @@ router.post('/users/role', async (req: AuthenticatedRequest, res) => {
     // 2. Set Custom User Claims in Firebase Auth
     if (role === 'admin') {
       await auth.setCustomUserClaims(targetUid, { admin: true, role: 'admin' });
+    } else if (role === 'editor') {
+      await auth.setCustomUserClaims(targetUid, { admin: false, role: 'editor' });
     } else if (role === 'moderator') {
       await auth.setCustomUserClaims(targetUid, { admin: false, role: 'moderator' });
     } else {
@@ -80,7 +150,7 @@ router.post('/users/role', async (req: AuthenticatedRequest, res) => {
       action: `Changed User Role to ${role}`,
       resource: 'Users',
       targetId: targetUid,
-      details: `Target email: ${targetEmail || targetUid}`,
+      details: `Target: ${sanitizeString(targetEmail || targetUid, 128)}`,
       ip: req.ip,
     });
 
@@ -98,8 +168,8 @@ router.post('/users/role', async (req: AuthenticatedRequest, res) => {
 router.post('/users/status', async (req: AuthenticatedRequest, res) => {
   const { targetUid, status, targetEmail } = req.body;
 
-  if (!targetUid || typeof targetUid !== 'string') {
-    return res.status(400).json({ error: 'targetUid is required.' });
+  if (!targetUid || typeof targetUid !== 'string' || !SAFE_UID_REGEX.test(targetUid)) {
+    return res.status(400).json({ error: 'Valid targetUid is required.' });
   }
 
   const validStatuses = ['active', 'suspended', 'disabled'];
@@ -107,7 +177,11 @@ router.post('/users/status', async (req: AuthenticatedRequest, res) => {
     return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
   }
 
-  if (targetEmail?.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase()) {
+  if (targetUid === req.user!.uid) {
+    return res.status(403).json({ error: 'Cannot change your own account status.' });
+  }
+
+  if (await isTargetProtectedSuperAdmin(targetUid, targetEmail)) {
     return res.status(403).json({ error: 'Cannot suspend primary super administrator.' });
   }
 
@@ -191,14 +265,18 @@ router.post('/users/comment-restriction', async (req: AuthenticatedRequest, res)
  * POST /api/admin/users/delete
  * Deletes user Firestore document and disables auth account.
  */
-router.post('/users/delete', async (req: AuthenticatedRequest, res) => {
+router.post('/users/delete', requireSuperAdmin, async (req: AuthenticatedRequest, res) => {
   const { targetUid, targetEmail } = req.body;
 
-  if (!targetUid || typeof targetUid !== 'string') {
-    return res.status(400).json({ error: 'targetUid is required.' });
+  if (!targetUid || typeof targetUid !== 'string' || !SAFE_UID_REGEX.test(targetUid)) {
+    return res.status(400).json({ error: 'Valid targetUid is required.' });
   }
 
-  if (targetEmail?.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase()) {
+  if (targetUid === req.user!.uid) {
+    return res.status(403).json({ error: 'Cannot delete your own administrator account.' });
+  }
+
+  if (await isTargetProtectedSuperAdmin(targetUid, targetEmail)) {
     return res.status(403).json({ error: 'Cannot delete primary super administrator.' });
   }
 
@@ -263,44 +341,54 @@ router.post('/validate-video-url', (req, res) => {
  * Handles poster/banner images securely with size and MIME validation.
  */
 router.post('/storage/upload', async (req: AuthenticatedRequest, res) => {
-  const { base64, contentType, animeId, imageType, storagePath } = req.body;
+  const { base64, contentType, animeId, imageType } = req.body;
 
-  if (!base64 || !contentType || !imageType) {
+  if (!base64 || typeof base64 !== 'string' || !contentType || typeof contentType !== 'string' || !imageType) {
     return res.status(400).json({ error: 'base64 data, contentType, and imageType are required.' });
   }
 
+  const normalizedType = contentType.toLowerCase().trim();
   const validTypes = ['image/jpeg', 'image/png', 'image/webp'];
-  if (!validTypes.includes(contentType.toLowerCase())) {
+  if (!validTypes.includes(normalizedType)) {
     return res.status(400).json({ error: 'Unsupported file type. Only JPG, PNG, and WEBP images are allowed.' });
   }
 
-  const maxBytes = imageType === 'poster' ? 5 * 1024 * 1024 : 10 * 1024 * 1024;
+  const safeImageType = imageType === 'poster' ? 'poster' : 'banner';
+  const maxBytes = safeImageType === 'poster' ? 5 * 1024 * 1024 : 10 * 1024 * 1024;
   const buffer = Buffer.from(base64, 'base64');
-  if (buffer.length > maxBytes) {
+  if (buffer.length === 0 || buffer.length > maxBytes) {
     return res.status(400).json({
-      error: `File size exceeds the ${imageType === 'poster' ? '5MB' : '10MB'} limit.`,
+      error: `File size must be between 1 byte and ${safeImageType === 'poster' ? '5MB' : '10MB'}.`,
     });
   }
 
-  const cleanAnimeId = (animeId || 'new_' + Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const folder = imageType === 'poster' ? 'posters' : 'banners';
-  const ext = contentType.includes('webp') ? 'webp' : contentType.includes('png') ? 'png' : 'jpg';
-  const uniqueId = Math.random().toString(36).substring(2, 8);
-  const targetPath = storagePath || `zynox-anime/${folder}/${cleanAnimeId}/${imageType}_${Date.now()}_${uniqueId}.${ext}`;
+  // Verify real file header magic bytes to prevent MIME spoofing
+  if (!matchesImageMagicBytes(buffer, normalizedType)) {
+    return res.status(400).json({ error: 'File contents do not match the declared image format.' });
+  }
+
+  // Always construct storage path server-side under zynox-anime/ (never trust client storagePath)
+  const cleanAnimeId = String(animeId || 'new_' + Date.now())
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 80);
+  const folder = safeImageType === 'poster' ? 'posters' : 'banners';
+  const ext = normalizedType === 'image/webp' ? 'webp' : normalizedType === 'image/png' ? 'png' : 'jpg';
+  const uniqueId = crypto.randomBytes(6).toString('hex');
+  const targetPath = `zynox-anime/${folder}/${cleanAnimeId}/${safeImageType}_${Date.now()}_${uniqueId}.${ext}`;
 
   try {
     const bucket = getAdminStorageBucket();
     const file = bucket.file(targetPath);
-    const downloadToken = Math.random().toString(36).substring(2) + Date.now().toString(36);
+    const downloadToken = crypto.randomUUID();
 
     await file.save(buffer, {
       metadata: {
-        contentType,
+        contentType: normalizedType,
         metadata: {
           firebaseStorageDownloadTokens: downloadToken,
           uploadedBy: req.user?.email || 'admin',
           animeId: cleanAnimeId,
-          imageType,
+          imageType: safeImageType,
         },
       },
       resumable: false,
@@ -317,7 +405,7 @@ router.post('/storage/upload', async (req: AuthenticatedRequest, res) => {
     await recordAdminAuditLog({
       adminUid: req.user!.uid,
       adminEmail: req.user!.email || 'unknown',
-      action: `Uploaded ${imageType} to Storage`,
+      action: `Uploaded ${safeImageType} to Storage`,
       resource: 'FirebaseStorage',
       targetId: cleanAnimeId,
       details: `Path: ${targetPath}, Size: ${(buffer.length / 1024).toFixed(1)} KB`,
@@ -337,26 +425,37 @@ router.post('/storage/upload', async (req: AuthenticatedRequest, res) => {
 
 /**
  * POST /api/admin/storage/delete
- * Safely deletes a file from Firebase Storage.
+ * Safely deletes a file strictly confined under /zynox-anime/ in Firebase Storage.
  */
 router.post('/storage/delete', async (req: AuthenticatedRequest, res) => {
   const { storagePath, url } = req.body;
-  let targetPath = storagePath;
+  let rawTarget = typeof storagePath === 'string' ? storagePath : '';
 
-  if (!targetPath && url && typeof url === 'string') {
+  if (!rawTarget && url && typeof url === 'string') {
     const match = url.match(/\/o\/(.+?)\?/);
     if (match && match[1]) {
-      targetPath = decodeURIComponent(match[1]);
+      try {
+        rawTarget = decodeURIComponent(match[1]);
+      } catch {
+        rawTarget = '';
+      }
     }
   }
 
-  if (!targetPath || !targetPath.startsWith('zynox-anime/')) {
+  // Strict path normalization & traversal guard
+  const normalizedPath = path.posix.normalize(rawTarget).replace(/^\/+/, '');
+  if (
+    !normalizedPath ||
+    rawTarget.includes('..') ||
+    rawTarget.includes('\\') ||
+    !normalizedPath.startsWith('zynox-anime/')
+  ) {
     return res.status(400).json({ error: 'Valid storage path under /zynox-anime/ is required.' });
   }
 
   try {
     const bucket = getAdminStorageBucket();
-    const file = bucket.file(targetPath);
+    const file = bucket.file(normalizedPath);
     const [exists] = await file.exists();
     if (exists) {
       await file.delete();
@@ -364,7 +463,7 @@ router.post('/storage/delete', async (req: AuthenticatedRequest, res) => {
     res.json({ success: true });
   } catch (err: any) {
     console.warn('[STORAGE DELETE NOTICE]:', err?.message);
-    res.json({ success: false, error: err?.message });
+    res.status(500).json({ success: false, error: 'Failed to delete storage asset.' });
   }
 });
 

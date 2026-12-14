@@ -444,6 +444,17 @@ const AppContent: React.FC = () => {
         />
       );
     }
+    if (path === '/classic') {
+      return (
+        <BrowseView
+          key="browse-classic"
+          navigate={navigate}
+          onShowMessage={showToast}
+          initialClassicOnly={true}
+          initialSort={searchParams.get('sort') || 'popular'}
+        />
+      );
+    }
     if (path === '/trending' || path === '/top-airing') {
       return (
         <BrowseView
@@ -469,6 +480,7 @@ const AppContent: React.FC = () => {
           initialLanguage={searchParams.get('language') || 'all'}
           initialLetter={searchParams.get('letter') || 'all'}
           initialSort={searchParams.get('sort') || 'latest'}
+          initialClassicOnly={searchParams.get('classic') === 'true' || searchParams.get('chip') === 'Classic'}
         />
       );
     }

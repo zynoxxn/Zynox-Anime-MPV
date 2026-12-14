@@ -9,7 +9,14 @@
  */
 
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
+
+const ALLOWED_SECURITY_EVENTS = new Set([
+  'BRUTE_FORCE_TRIGGERED',
+  'UNAUTHORIZED_ACCESS',
+  'SUSPICIOUS_URL',
+  'SESSION_LOCKED',
+]);
 
 const BRUTE_FORCE_KEY = 'zynox_sec_bf_attempts';
 const MAX_ATTEMPTS = 5;
@@ -118,39 +125,49 @@ export function sanitizeString(input: string): string {
  */
 export function isValidSafeUrl(url: string | null | undefined): boolean {
   if (!url) return false;
-  const trimmed = url.trim().toLowerCase();
+  const trimmed = url.trim();
+  const lower = trimmed.toLowerCase();
   if (
-    trimmed.startsWith('javascript:') ||
-    trimmed.startsWith('vbscript:') ||
-    trimmed.startsWith('data:text/html') ||
-    trimmed.includes('<script')
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('data:') ||
+    lower.startsWith('file:') ||
+    lower.includes('javascript%3a') ||
+    lower.includes('data%3a') ||
+    lower.includes('<script') ||
+    trimmed.startsWith('//')
   ) {
     return false;
   }
   return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
     trimmed.startsWith('/')
   );
 }
 
 /**
- * Log security threat / abnormal activity to security_events
+ * Log security threat / abnormal activity to security_events (authenticated sessions only)
  */
 export async function logSecurityThreat(
   eventType: string,
   details: Record<string, any>
 ): Promise<void> {
   try {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !ALLOWED_SECURITY_EVENTS.has(eventType)) {
+      return;
+    }
     const id = `sec_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const eventRef = doc(db, 'security_events', id);
     await setDoc(eventRef, {
       id,
+      uid: currentUser.uid,
       eventType,
       details,
       timestamp: serverTimestamp(),
       clientTimestamp: new Date().toISOString(),
-      url: typeof window !== 'undefined' ? window.location.href : '',
+      url: typeof window !== 'undefined' ? window.location.pathname : '',
     });
   } catch (err) {
     // Non-blocking security logging fallback

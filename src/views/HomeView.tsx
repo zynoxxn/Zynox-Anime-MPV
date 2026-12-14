@@ -1,7 +1,12 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useAuth } from '../lib/auth';
 import type { Anime } from '../types/anime';
-import type { WatchProgress } from '../types/library';
+import type {
+  WatchProgress,
+  WatchHistoryItem,
+  WatchlistItem,
+  FavoriteItem,
+} from '../types/library';
 import type { LatestEpisodeItem } from '../lib/firestore/episodes';
 import type { CmsScheduleItem } from '../types/cms';
 import {
@@ -10,7 +15,8 @@ import {
   isAnimeDeleted,
   getAnimeUploadTimestamp,
   isHentaiAnime,
-  expandAnimeSeasons,
+  applyLatestSeasonPoster,
+  getLatestSeasonEntry,
 } from '../lib/firestore/anime';
 import {
   getCmsHeroBanners,
@@ -28,7 +34,14 @@ import {
 import type { CmsHomepageSection, CmsSeoSettings, CmsSiteSettings, CmsGenre } from '../types/cms';
 import { DEFAULT_ANIMES } from '../data/defaultCatalog';
 import { getLatestReleasedEpisodes } from '../lib/firestore/episodes';
-import { getContinueWatching, removeWatchProgress } from '../lib/firestore/user-activity';
+import {
+  getContinueWatching,
+  removeWatchProgress,
+  getWatchHistory,
+  getWatchlist,
+  getFavorites,
+} from '../lib/firestore/user-activity';
+import { getPersonalizedRecommendations } from '../lib/recommendations';
 import { HeroSkeleton, HomeSectionsSkeleton } from '../components/SkeletonLoader';
 import { LeftSidebar } from '../components/LeftSidebar';
 import { RightSidebar } from '../components/RightSidebar';
@@ -50,6 +63,9 @@ import {
   Star,
   X,
   Clock,
+  Crown,
+  Film,
+  Radio,
 } from 'lucide-react';
 
 interface HomeViewProps {
@@ -195,19 +211,22 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
   const [allAnimes, setAllAnimes] = useState<Anime[]>(initialAnimes);
 
   const [trending, setTrending] = useState<Anime[]>(() =>
-    expandAnimeSeasons(
-      [...initialSafeAnimes].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
-    ).slice(0, 24)
+    [...initialSafeAnimes]
+      .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
+      .map(applyLatestSeasonPoster)
+      .slice(0, 24)
   );
   const [popular, setPopular] = useState<Anime[]>(() =>
-    expandAnimeSeasons(
-      [...initialSafeAnimes].sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
-    ).slice(0, 24)
+    [...initialSafeAnimes]
+      .sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
+      .map(applyLatestSeasonPoster)
+      .slice(0, 24)
   );
   const [recentlyAdded, setRecentlyAdded] = useState<Anime[]>(() =>
-    expandAnimeSeasons(
-      [...initialSafeAnimes].sort((a, b) => getAnimeUploadTimestamp(b) - getAnimeUploadTimestamp(a))
-    ).slice(0, 24)
+    [...initialSafeAnimes]
+      .sort((a, b) => getAnimeUploadTimestamp(b) - getAnimeUploadTimestamp(a))
+      .map(applyLatestSeasonPoster)
+      .slice(0, 24)
   );
   const [latestEpisodes, setLatestEpisodes] = useState<LatestEpisodeItem[]>(() =>
     FALLBACK_LATEST_EPISODES.filter(
@@ -216,7 +235,25 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
   );
 
   const [continueWatching, setContinueWatching] = useState<WatchProgress[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
+  const [userWatchlist, setUserWatchlist] = useState<WatchlistItem[]>([]);
+  const [userFavorites, setUserFavorites] = useState<FavoriteItem[]>([]);
   const [scheduledAnime, setScheduledAnime] = useState<CmsScheduleItem[]>(initialSchedule);
+
+  const personalizedRecs = useMemo(
+    () =>
+      getPersonalizedRecommendations(
+        allAnimes,
+        {
+          continueWatching,
+          history: watchHistory,
+          watchlist: userWatchlist,
+          favorites: userFavorites,
+        },
+        14
+      ),
+    [allAnimes, continueWatching, watchHistory, userWatchlist, userFavorites]
+  );
 
   // Genre filter for Explore by Genre
   const [exploreFilter, setExploreFilter] = useState<string>('All');
@@ -296,7 +333,8 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
       }
     }
 
-    const initialPosterUrls = expandAnimeSeasons(initialSafeAnimes)
+    const initialPosterUrls = initialSafeAnimes
+      .map(applyLatestSeasonPoster)
       .slice(0, 12)
       .map((a) => a.poster)
       .filter(Boolean);
@@ -322,7 +360,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
 
     const recomputeCatalogSections = (catalog: Anime[], settings: CmsSiteSettings | null) => {
       if (!isMounted) return;
-      const safeAnimes = catalog.filter((a) => !isHentaiAnime(a));
+      const safeAnimes = catalog.filter((a) => !isHentaiAnime(a)).map(applyLatestSeasonPoster);
       const trendingMode = (settings as any)?.trendingMode || 'auto';
       const popularMode = (settings as any)?.popularMode || 'auto';
 
@@ -337,7 +375,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
         }
         return (b.viewsCount || 0) - (a.viewsCount || 0) || (Number(b.rating) || 0) - (Number(a.rating) || 0);
       });
-      const trendingList = expandAnimeSeasons(sortedTrendingBase).slice(0, 24);
+      const trendingList = sortedTrendingBase.slice(0, 24);
       setTrending(trendingList);
 
       const sortedByPopular = [...safeAnimes].sort((a, b) => {
@@ -355,16 +393,14 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
       if (safeAnimes.length > 12 && popularMode !== 'manual') {
         const trendingTopIds = new Set(sortedTrendingBase.slice(0, 6).map((a) => a.id || a.slug));
         const uniquePopular = sortedByPopular.filter((a) => !trendingTopIds.has(a.id || a.slug));
-        setPopular(
-          expandAnimeSeasons(uniquePopular.length >= 4 ? uniquePopular : sortedByPopular).slice(0, 24)
-        );
+        setPopular((uniquePopular.length >= 4 ? uniquePopular : sortedByPopular).slice(0, 24));
       } else {
-        setPopular(expandAnimeSeasons(sortedByPopular).slice(0, 24));
+        setPopular(sortedByPopular.slice(0, 24));
       }
 
-      const sortedRecentlyAdded = expandAnimeSeasons(
-        [...safeAnimes].sort((a, b) => getAnimeUploadTimestamp(b) - getAnimeUploadTimestamp(a))
-      ).slice(0, 24);
+      const sortedRecentlyAdded = [...safeAnimes]
+        .sort((a, b) => getAnimeUploadTimestamp(b) - getAnimeUploadTimestamp(a))
+        .slice(0, 24);
       setRecentlyAdded(sortedRecentlyAdded);
 
       preloadImages(
@@ -499,6 +535,17 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
         setContinueWatching(validProgress);
       })
       .catch(() => {});
+
+    Promise.all([
+      getWatchHistory(user?.uid || null).catch(() => []),
+      getWatchlist(user?.uid || null).catch(() => []),
+      getFavorites(user?.uid || null).catch(() => []),
+    ]).then(([histList, wlList, favList]) => {
+      if (!isMounted) return;
+      setWatchHistory(histList || []);
+      setUserWatchlist(wlList || []);
+      setUserFavorites(favList || []);
+    });
 
     getCmsSchedule()
       .then((scheduleList) => {
@@ -665,13 +712,17 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
               {(() => {
                 const heroSection = cmsSections.find((s) => s.key === 'hero' || s.contentSource === 'featured');
                 const showTop10 = (siteSettings as any)?.showTop10 !== false;
-                const safeAnimes = allAnimes.filter((a) => !isHentaiAnime(a));
-                const expandedSafeAnimes = expandAnimeSeasons(safeAnimes);
+                const safeAnimes = allAnimes
+                  .filter((a) => !isHentaiAnime(a))
+                  .map(applyLatestSeasonPoster);
 
-                // Map helper for section anime list by contentSource (all seasons expanded)
+                const getEffectiveStatus = (a: Anime) =>
+                  (getLatestSeasonEntry(a)?.status || a.status || '').toLowerCase();
+
+                // Map helper for section anime list by contentSource (single card per anime, latest season poster)
                 const getAnimesForSection = (sec: CmsHomepageSection): Anime[] => {
                   const baseLimit = Math.max(1, Math.min(24, Number(sec.maxItems) || 12));
-                  const limit = Math.max(24, Math.min(36, baseLimit * 2));
+                  const limit = Math.max(12, Math.min(36, baseLimit));
                   let pool = safeAnimes;
 
                   if (sec.audioLanguageFilter && sec.audioLanguageFilter !== 'all') {
@@ -687,71 +738,145 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                   switch (sec.contentSource) {
                     case 'trending':
                       return trending.slice(0, limit);
+                    case 'classic': {
+                      const manualIds = Array.isArray(sec.manualAnimeIds) ? sec.manualAnimeIds : [];
+                      const selected: Anime[] = [];
+                      const seen = new Set<string>();
+
+                      for (const key of manualIds) {
+                        const match = pool.find((a) => a.id === key || a.slug === key);
+                        if (match) {
+                          const canonical = match.id || match.slug;
+                          if (!seen.has(canonical)) {
+                            seen.add(canonical);
+                            selected.push(match);
+                          }
+                        }
+                      }
+
+                      for (const a of pool) {
+                        if (a.classic || a.isClassic) {
+                          const canonical = a.id || a.slug;
+                          if (!seen.has(canonical)) {
+                            seen.add(canonical);
+                            selected.push(a);
+                          }
+                        }
+                      }
+
+                      if (selected.length === 0) return [];
+                      return selected.slice(0, Math.max(24, limit));
+                    }
                     case 'popular':
                     case 'top_rated':
                       return popular.slice(0, limit);
                     case 'recently_added':
                       return recentlyAdded.slice(0, limit);
                     case 'ongoing':
-                      return expandAnimeSeasons(pool)
-                        .filter((a) => a.status?.toLowerCase() === 'ongoing')
+                      return pool
+                        .filter((a) => getEffectiveStatus(a) === 'ongoing')
+                        .slice(0, limit);
+                    case 'movies':
+                      return pool
+                        .filter((a) => (a.type || '').trim().toLowerCase() === 'movie')
                         .slice(0, limit);
                     case 'upcoming':
-                      return expandAnimeSeasons(pool)
-                        .filter((a) => a.status?.toLowerCase() === 'upcoming' || a.isUpcoming)
+                      return pool
+                        .filter((a) => getEffectiveStatus(a) === 'upcoming' || a.isUpcoming)
                         .slice(0, limit);
                     case 'completed':
-                      return expandAnimeSeasons(pool)
-                        .filter((a) => a.status?.toLowerCase() === 'completed')
+                      return pool
+                        .filter((a) => getEffectiveStatus(a) === 'completed')
                         .slice(0, limit);
                     case 'recommended':
-                      return expandAnimeSeasons(pool.filter((a) => a.recommended)).slice(0, limit);
-                    case 'manual':
+                      return pool.filter((a) => a.recommended).slice(0, limit);
+                    case 'manual': {
                       if (sec.manualAnimeIds && sec.manualAnimeIds.length > 0) {
-                        const idSet = new Set(sec.manualAnimeIds);
-                        return expandAnimeSeasons(
-                          pool.filter((a) => idSet.has(a.id || '') || idSet.has(a.slug))
-                        ).slice(0, limit);
+                        const selected: Anime[] = [];
+                        const seen = new Set<string>();
+                        for (const key of sec.manualAnimeIds) {
+                          const match = pool.find((a) => a.id === key || a.slug === key);
+                          if (match) {
+                            const canonical = match.id || match.slug;
+                            if (!seen.has(canonical)) {
+                              seen.add(canonical);
+                              selected.push(match);
+                            }
+                          }
+                        }
+                        return selected.slice(0, limit);
                       }
-                      return expandAnimeSeasons(pool).slice(0, limit);
+                      return [];
+                    }
                     default:
-                      return expandAnimeSeasons(pool).slice(0, limit);
+                      return pool.slice(0, limit);
                   }
                 };
 
-                // Ordered sections list (fallback to default layout order when CMS sections empty)
+                // Ordered sections list following the 6-category home blueprint
                 const orderedSections: CmsHomepageSection[] =
                   cmsSections.length > 0
                     ? [...cmsSections]
                         .filter((s) => s.key !== 'hero' && s.contentSource !== 'featured')
                         .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
                     : [
-                        { id: 'sec-trending', key: 'trending', title: 'Trending Anime', enabled: true, displayOrder: 2, layout: 'carousel', contentSource: 'trending', maxItems: 12 },
-                        { id: 'sec-latest-eps', key: 'latest_episodes', title: 'Latest Episodes', enabled: true, displayOrder: 3, layout: 'grid', contentSource: 'latest_episodes', maxItems: 4 },
-                        { id: 'sec-popular', key: 'popular', title: 'Popular Anime', enabled: true, displayOrder: 4, layout: 'carousel', contentSource: 'popular', maxItems: 12 },
-                        { id: 'sec-recent', key: 'recently_added', title: 'Recently Added', enabled: true, displayOrder: 5, layout: 'carousel', contentSource: 'recently_added', maxItems: 12 },
+                        { id: 'sec-classic', key: 'classic_anime', title: 'Classic Anime', enabled: true, displayOrder: 2, layout: 'carousel', contentSource: 'classic', manualAnimeIds: [], maxItems: 12 },
+                        { id: 'sec-ongoing', key: 'ongoing', title: 'Currently Airing Series', enabled: true, displayOrder: 3, layout: 'carousel', contentSource: 'ongoing', maxItems: 12 },
+                        { id: 'sec-top10', key: 'top_10', title: 'Top 10', enabled: true, displayOrder: 4, layout: 'ranked', contentSource: 'top_10', maxItems: 10 },
+                        { id: 'sec-trending', key: 'trending', title: 'Trending Anime', enabled: true, displayOrder: 5, layout: 'carousel', contentSource: 'trending', maxItems: 12 },
+                        { id: 'sec-latest-eps', key: 'latest_episodes', title: 'Latest Released Episodes', enabled: true, displayOrder: 6, layout: 'grid', contentSource: 'latest_episodes', maxItems: 12 },
+                        { id: 'sec-popular', key: 'popular', title: 'Popular Anime', enabled: true, displayOrder: 7, layout: 'carousel', contentSource: 'popular', maxItems: 12 },
+                        { id: 'sec-movies', key: 'movies', title: 'Movies', enabled: true, displayOrder: 8, layout: 'carousel', contentSource: 'movies', maxItems: 12 },
                       ];
+
+                const activeSections = orderedSections.filter((s) => s.enabled !== false);
+                const hasMoviesSection = activeSections.some(
+                  (s) => s.contentSource === 'movies' || s.key === 'movies'
+                );
+
+                const pickedForYouNode =
+                  personalizedRecs.items.length >= 3 ? (
+                    <LazySection minHeight="220px">
+                      <AnimeSliderSection
+                        id="section-picked-for-you"
+                        title="Picked For You"
+                        badge={personalizedRecs.reasonLabel}
+                        icon={<Sparkles className="w-[18px] h-[18px] text-[#1E88FF]" />}
+                        animes={personalizedRecs.items}
+                        viewAllPath="/browse"
+                        navigate={navigate}
+                        onShowMessage={onShowMessage}
+                      />
+                    </LazySection>
+                  ) : null;
 
                 const renderedHeroOverride = heroSection && heroSection.enabled === false;
                 void renderedHeroOverride;
 
-                return orderedSections.map((sec, idx) => {
-                  if (sec.enabled === false) return null;
+                return (
+                  <>
+                    {activeSections.map((sec, idx) => {
+                      const isMoviesSec = sec.contentSource === 'movies' || sec.key === 'movies';
+                      const wrapSection = (node: React.ReactNode, minHeight: string) =>
+                        idx < 3 ? node : <LazySection minHeight={minHeight}>{node}</LazySection>;
 
-                  const wrapSection = (node: React.ReactNode, minHeight: string) =>
-                    idx < 2 ? node : <LazySection minHeight={minHeight}>{node}</LazySection>;
+                  if (sec.contentSource === 'top_10' || sec.key === 'top_10') {
+                    if (!showTop10 || safeAnimes.length === 0) return null;
+                    return (
+                      <React.Fragment key={sec.id || sec.key}>
+                        {wrapSection(
+                          <Top10Ranking animes={safeAnimes} navigate={navigate} />,
+                          '240px'
+                        )}
+                      </React.Fragment>
+                    );
+                  }
 
                   if (sec.contentSource === 'latest_episodes' || sec.key === 'latest_episodes') {
                     const maxEps = Math.max(2, Math.min(12, Number(sec.maxItems) || 4));
                     if (latestEpisodes.length === 0) return null;
                     return (
                       <React.Fragment key={sec.id || sec.key}>
-                        {idx === 1 && showTop10 && allAnimes.length > 0 && (
-                          <Top10Ranking
-                            animes={expandedSafeAnimes}
-                            navigate={navigate}
-                          />
-                        )}
                         {wrapSection(
                           <section className="space-y-2.5 sm:space-y-3">
                             <div className="h-8 min-h-[32px] flex items-center justify-between gap-2 whitespace-nowrap">
@@ -789,7 +914,87 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                   }
 
                   const secAnimes = getAnimesForSection(sec);
-                  if (secAnimes.length === 0) return null;
+                  if (secAnimes.length === 0) {
+                    if (
+                      isAdmin &&
+                      (sec.contentSource === 'classic' || sec.key === 'classic_anime')
+                    ) {
+                      return (
+                        <React.Fragment key={sec.id || sec.key}>
+                          <section id={`section-${sec.key}`} className="space-y-2.5 sm:space-y-3">
+                            <div className="h-8 min-h-[32px] flex items-center justify-between gap-2 whitespace-nowrap">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Crown className="w-[18px] h-[18px] text-[#F59E0B] shrink-0" />
+                                <h2 className="text-[16px] font-bold text-white tracking-tight truncate leading-none">
+                                  {sec.title || 'Classic Anime'}
+                                </h2>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/admin/homepage?expand=classic')}
+                                className="text-[13px] font-semibold text-[#1E88FF] hover:opacity-85 flex items-center gap-0.5 transition-opacity duration-150 cursor-pointer shrink-0 whitespace-nowrap"
+                              >
+                                <span>Select Titles</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="rounded-[12px] bg-[#0B1324] border border-dashed border-white/15 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-1">
+                                <p className="text-sm font-semibold text-white">
+                                  No Classic Anime selected yet
+                                </p>
+                                <p className="text-xs text-[#94A3B8]">
+                                  Only anime you select will appear here (e.g., Naruto, One Piece, JJK, Demon Slayer, Re:Zero).
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/admin/homepage?expand=classic')}
+                                className="h-9 px-4 rounded-[8px] bg-[#1E88FF] hover:bg-[#1976E5] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+                              >
+                                Select Classic Anime
+                              </button>
+                            </div>
+                          </section>
+                        </React.Fragment>
+                      );
+                    }
+                    if (
+                      isAdmin &&
+                      (sec.contentSource === 'movies' || sec.key === 'movies')
+                    ) {
+                      return (
+                        <React.Fragment key={sec.id || sec.key}>
+                          <section id={`section-${sec.key}`} className="space-y-2.5 sm:space-y-3">
+                            <div className="h-8 min-h-[32px] flex items-center justify-between gap-2 whitespace-nowrap">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Film className="w-[18px] h-[18px] text-[#94A3B8] shrink-0" />
+                                <h2 className="text-[16px] font-bold text-white tracking-tight truncate leading-none">
+                                  {sec.title || 'Movies'}
+                                </h2>
+                              </div>
+                            </div>
+                            <div className="rounded-[12px] bg-[#0B1324] border border-dashed border-white/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <p className="text-xs text-[#94A3B8]">
+                                No anime movies found yet. Set an anime&apos;s Type to <strong className="text-white">Movie</strong> in Admin to display it here.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/admin/anime/new')}
+                                className="h-8 px-3.5 rounded-[8px] bg-[#1E88FF] hover:bg-[#1976E5] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+                              >
+                                Add Movie
+                              </button>
+                            </div>
+                          </section>
+                          {pickedForYouNode}
+                        </React.Fragment>
+                      );
+                    }
+                    return isMoviesSec ? (
+                      <React.Fragment key={sec.id || sec.key}>{pickedForYouNode}</React.Fragment>
+                    ) : null;
+                  }
 
                   if (sec.layout === 'ranked') {
                     return (
@@ -812,12 +1017,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
 
                   return (
                     <React.Fragment key={sec.id || sec.key}>
-                      {idx === 1 && showTop10 && allAnimes.length > 0 && (
-                        <Top10Ranking
-                          animes={expandedSafeAnimes}
-                          navigate={navigate}
-                        />
-                      )}
                       {wrapSection(
                         <AnimeSliderSection
                           id={`section-${sec.key}`}
@@ -825,6 +1024,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                           icon={
                             sec.contentSource === 'trending' ? (
                               <Flame className="w-5 h-5 text-[#94A3B8]" />
+                            ) : sec.contentSource === 'classic' || sec.key === 'classic_anime' ? (
+                              <Crown className="w-5 h-5 text-[#F59E0B]" />
+                            ) : sec.contentSource === 'ongoing' ? (
+                              <Radio className="w-5 h-5 text-[#1E88FF]" />
+                            ) : sec.contentSource === 'movies' || sec.key === 'movies' ? (
+                              <Film className="w-5 h-5 text-[#94A3B8]" />
                             ) : sec.contentSource === 'popular' || sec.contentSource === 'top_rated' ? (
                               <Star className="w-5 h-5 text-[#94A3B8]" />
                             ) : (
@@ -833,7 +1038,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                           }
                           animes={secAnimes}
                           viewAllPath={
-                            sec.contentSource === 'ongoing'
+                            sec.contentSource === 'classic' || sec.key === 'classic_anime'
+                              ? '/classic'
+                              : sec.contentSource === 'movies' || sec.key === 'movies'
+                              ? '/browse?type=Movie'
+                              : sec.contentSource === 'ongoing'
                               ? '/ongoing'
                               : sec.contentSource === 'upcoming'
                               ? '/upcoming'
@@ -850,19 +1059,23 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                         />,
                         '200px'
                       )}
+                      {isMoviesSec && pickedForYouNode}
                     </React.Fragment>
                   );
-                });
+                })}
+                    {!hasMoviesSection && pickedForYouNode}
+                  </>
+                );
               })()}
 
-              {/* EXPLORE BY GENRE (3 cols phone, 4 sm, 5 lg, 6 xl, 7 2xl, lazy-loaded) */}
+              {/* 6. EXPLORE (Shows exactly 9 titles on Home; clicking Visit More shows all anime titles) */}
               <LazySection minHeight="260px">
-                <section className="space-y-2.5 sm:space-y-3">
+                <section id="section-explore" className="space-y-3">
                   <div className="h-8 min-h-[32px] flex items-center justify-between gap-2 whitespace-nowrap">
                     <div className="flex items-center gap-2 min-w-0">
                       <Compass className="w-[18px] h-[18px] text-[#94A3B8] shrink-0" />
                       <h2 className="text-[16px] font-bold text-white tracking-tight truncate leading-none">
-                        Explore by Genre
+                        Explore
                       </h2>
                     </div>
 
@@ -879,7 +1092,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                       }}
                       className="text-[13px] font-semibold text-[#1E88FF] hover:opacity-85 flex items-center gap-0.5 transition-opacity duration-150 cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      <span>View All</span>
+                      <span>Visit More</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -905,49 +1118,79 @@ export const HomeView: React.FC<HomeViewProps> = ({ navigate, onShowMessage, onO
                     ))}
                   </div>
 
-                  {/* Filtered Grid: 3 cols phone, 4 tablet, 6 desktop, all seasons expanded */}
+                  {/* Filtered Grid: Exactly 9 titles + Visit More button */}
                   {(() => {
                     const filteredExplore = (() => {
                       if (exploreFilter.toLowerCase() === 'hentai') {
-                        return expandAnimeSeasons(allAnimes.filter((a) => isHentaiAnime(a))).slice(0, 36);
+                        return allAnimes
+                          .filter((a) => isHentaiAnime(a))
+                          .map(applyLatestSeasonPoster)
+                          .slice(0, 9);
                       }
-                      const safeExploreList = allAnimes.filter((a) => !isHentaiAnime(a));
+                      const safeExploreList = allAnimes
+                        .filter((a) => !isHentaiAnime(a))
+                        .map(applyLatestSeasonPoster);
                       if (exploreFilter === 'All') {
-                        return expandAnimeSeasons(safeExploreList).slice(0, 36);
+                        return safeExploreList.slice(0, 9);
                       }
                       if (exploreFilter === 'Top Rated') {
-                        return expandAnimeSeasons(
-                          [...safeExploreList].sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
-                        ).slice(0, 36);
+                        return [...safeExploreList]
+                          .sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
+                          .slice(0, 9);
                       }
                       const matches = safeExploreList.filter((a) =>
                         a.genres?.some((g) => g.toLowerCase().includes(exploreFilter.toLowerCase()))
                       );
-                      return matches.length > 0 ? expandAnimeSeasons(matches).slice(0, 36) : [];
+                      return matches.length > 0 ? matches.slice(0, 9) : [];
                     })();
 
+                    const handleVisitMore = () => {
+                      if (exploreFilter === 'Top Rated') {
+                        navigate('/browse?sort=rating');
+                      } else if (exploreFilter !== 'All') {
+                        navigate(`/browse?genre=${encodeURIComponent(exploreFilter)}`);
+                      } else {
+                        navigate('/browse');
+                      }
+                    };
+
                     return (
-                      <AnimeGrid
-                        id="home-explore-anime-grid"
-                        animes={filteredExplore}
-                        loading={isFilterTransitioning}
-                        skeletonCount={12}
-                        columns="home"
-                        navigate={navigate}
-                        onShowMessage={onShowMessage}
-                        emptyState={
-                          <div className="py-6 text-center bg-[#0B1324]/50 rounded-xl border border-white/10">
-                            <p className="text-xs text-[#94A3B8]">No anime found in &ldquo;{exploreFilter}&rdquo;</p>
+                      <div className="space-y-3.5">
+                        <AnimeGrid
+                          id="home-explore-anime-grid"
+                          animes={filteredExplore}
+                          loading={isFilterTransitioning}
+                          skeletonCount={9}
+                          columns="home"
+                          navigate={navigate}
+                          onShowMessage={onShowMessage}
+                          emptyState={
+                            <div className="py-6 text-center bg-[#0B1324]/50 rounded-xl border border-white/10">
+                              <p className="text-xs text-[#94A3B8]">No anime found in &ldquo;{exploreFilter}&rdquo;</p>
+                              <button
+                                type="button"
+                                onClick={() => handleExploreFilterChange('All')}
+                                className="mt-1.5 text-xs font-semibold text-[#1E88FF] hover:opacity-85 cursor-pointer"
+                              >
+                                Show All
+                              </button>
+                            </div>
+                          }
+                        />
+
+                        {filteredExplore.length > 0 && (
+                          <div className="flex justify-center pt-1">
                             <button
                               type="button"
-                              onClick={() => handleExploreFilterChange('All')}
-                              className="mt-1.5 text-xs font-semibold text-[#1E88FF] hover:opacity-85 cursor-pointer"
+                              onClick={handleVisitMore}
+                              className="w-full sm:w-auto min-w-[200px] h-10 px-6 rounded-[10px] bg-[#0B1324] hover:bg-[#1E88FF] border border-white/15 hover:border-[#1E88FF] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
                             >
-                              Show All
+                              <span>Visit More</span>
+                              <ChevronRight className="w-4 h-4" />
                             </button>
                           </div>
-                        }
-                      />
+                        )}
+                      </div>
                     );
                   })()}
                 </section>

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { AdminLayout } from './AdminLayout';
 import { useAuth } from '../../lib/auth';
+import type { Anime } from '../../types/anime';
 import type {
   CmsHomepageSection,
   HomepageLayout,
@@ -14,27 +15,29 @@ import {
   saveCmsSiteSettings,
   logAdminActivity,
 } from '../../lib/firestore/cms';
+import { getAllAnimes, updateAnime, cleanAnimeTitle } from '../../lib/firestore/anime';
 import {
   AdminPageHeader,
   AdminSelect,
-  AdminToggle,
   AdminStatusBadge,
   AdminStickySaveBar,
   AdminSkeleton,
   AdminEmptyState,
 } from '../../components/admin';
 import {
-  Sliders,
   MoveUp,
   MoveDown,
-  Save,
   Sparkles,
   Layers,
   ChevronDown,
   ChevronUp,
-  RefreshCw,
   Eye,
   EyeOff,
+  Crown,
+  Search,
+  Plus,
+  X,
+  Check,
 } from 'lucide-react';
 
 interface AdminHomepageViewProps {
@@ -48,22 +51,77 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
 }) => {
   const { user } = useAuth();
   const [sections, setSections] = useState<CmsHomepageSection[]>([]);
+  const [allAnimes, setAllAnimes] = useState<Anime[]>([]);
   const [siteSettings, setSiteSettings] = useState<CmsSiteSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [expandedSectionIdx, setExpandedSectionIdx] = useState<number | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+
+  const getAnimeKey = (anime: Anime): string => (anime.id || anime.slug || '').trim();
+
+  const findAnimeByKey = (key: string, catalog: Anime[]): Anime | undefined =>
+    catalog.find((a) => a.id === key || a.slug === key);
 
   const loadData = async () => {
     try {
       setLoading(true);
-      const [secList, settings] = await Promise.all([
+      const [secList, settings, animeList] = await Promise.all([
         getCmsHomepageSections(),
         getCmsSiteSettings(),
+        getAllAnimes().catch(() => [] as Anime[]),
       ]);
-      setSections(secList);
+
+      const validAnimes = animeList.filter((a) => Boolean(a && (a.id || a.slug)));
+
+      // Hydrate Classic Anime section with any anime flagged isClassic/classic
+      const hydratedSections = secList.map((sec) => {
+        if (sec.contentSource === 'classic' || sec.key === 'classic_anime') {
+          const orderedKeys: string[] = [];
+          const seenAnimeKeys = new Set<string>();
+
+          const rawIds = Array.isArray(sec.manualAnimeIds) ? sec.manualAnimeIds : [];
+          for (const rawKey of rawIds) {
+            const matched = findAnimeByKey(rawKey, validAnimes);
+            const canonical = matched ? getAnimeKey(matched) : rawKey;
+            if (canonical && !seenAnimeKeys.has(canonical)) {
+              seenAnimeKeys.add(canonical);
+              orderedKeys.push(canonical);
+            }
+          }
+
+          for (const anime of validAnimes) {
+            if (anime.classic || anime.isClassic) {
+              const canonical = getAnimeKey(anime);
+              if (canonical && !seenAnimeKeys.has(canonical)) {
+                seenAnimeKeys.add(canonical);
+                orderedKeys.push(canonical);
+              }
+            }
+          }
+
+          return { ...sec, manualAnimeIds: orderedKeys };
+        }
+        return sec;
+      });
+
+      setAllAnimes(validAnimes);
+      setSections(hydratedSections);
       setSiteSettings(settings);
       setIsDirty(false);
+
+      if (typeof window !== 'undefined') {
+        const expandParam = new URLSearchParams(window.location.search).get('expand');
+        if (expandParam === 'classic') {
+          const classicIdx = hydratedSections.findIndex(
+            (s) => s.contentSource === 'classic' || s.key === 'classic_anime'
+          );
+          if (classicIdx >= 0) {
+            setExpandedSectionIdx(classicIdx);
+          }
+        }
+      }
     } catch (err) {
       console.error('Failed to load homepage config:', err);
     } finally {
@@ -75,6 +133,20 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
     loadData();
   }, []);
 
+  const filteredCatalog = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    const sorted = [...allAnimes].sort((a, b) =>
+      cleanAnimeTitle(a.title).localeCompare(cleanAnimeTitle(b.title))
+    );
+    if (!q) return sorted;
+    return sorted.filter(
+      (a) =>
+        (a.title || '').toLowerCase().includes(q) ||
+        (a.slug || '').toLowerCase().includes(q) ||
+        (a.japaneseTitle || '').toLowerCase().includes(q)
+    );
+  }, [allAnimes, pickerSearch]);
+
   const handleMove = (index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= sections.length) return;
@@ -85,21 +157,67 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
 
     const updated = newSections.map((sec, i) => ({ ...sec, displayOrder: i + 1 }));
     setSections(updated);
+    if (expandedSectionIdx === index) {
+      setExpandedSectionIdx(targetIndex);
+    } else if (expandedSectionIdx === targetIndex) {
+      setExpandedSectionIdx(index);
+    }
     setIsDirty(true);
   };
 
   const handleToggleEnable = (index: number) => {
     const newSections = [...sections];
-    newSections[index].enabled = !newSections[index].enabled;
+    newSections[index] = { ...newSections[index], enabled: !newSections[index].enabled };
     setSections(newSections);
     setIsDirty(true);
   };
 
   const handleChangeField = (index: number, field: keyof CmsHomepageSection, value: any) => {
     const newSections = [...sections];
-    (newSections[index] as any)[field] = value;
+    newSections[index] = { ...newSections[index], [field]: value };
     setSections(newSections);
     setIsDirty(true);
+  };
+
+  const handleToggleManualAnime = (sectionIndex: number, anime: Anime) => {
+    const key = getAnimeKey(anime);
+    if (!key) return;
+    const current = Array.isArray(sections[sectionIndex]?.manualAnimeIds)
+      ? [...(sections[sectionIndex].manualAnimeIds as string[])]
+      : [];
+    const exists = current.some((id) => id === anime.id || id === anime.slug);
+    const updated = exists
+      ? current.filter((id) => id !== anime.id && id !== anime.slug)
+      : [...current, key];
+    handleChangeField(sectionIndex, 'manualAnimeIds', updated);
+  };
+
+  const handleMoveManualAnime = (
+    sectionIndex: number,
+    itemIndex: number,
+    direction: 'up' | 'down'
+  ) => {
+    const current = Array.isArray(sections[sectionIndex]?.manualAnimeIds)
+      ? [...(sections[sectionIndex].manualAnimeIds as string[])]
+      : [];
+    const targetIndex = direction === 'up' ? itemIndex - 1 : itemIndex + 1;
+    if (targetIndex < 0 || targetIndex >= current.length) return;
+    const [moved] = current.splice(itemIndex, 1);
+    current.splice(targetIndex, 0, moved);
+    handleChangeField(sectionIndex, 'manualAnimeIds', current);
+  };
+
+  const handleRemoveManualAnime = (sectionIndex: number, keyToRemove: string) => {
+    const matched = findAnimeByKey(keyToRemove, allAnimes);
+    const current = Array.isArray(sections[sectionIndex]?.manualAnimeIds)
+      ? [...(sections[sectionIndex].manualAnimeIds as string[])]
+      : [];
+    const updated = current.filter(
+      (id) =>
+        id !== keyToRemove &&
+        (!matched || (id !== matched.id && id !== matched.slug))
+    );
+    handleChangeField(sectionIndex, 'manualAnimeIds', updated);
   };
 
   const handleSaveAll = async () => {
@@ -110,16 +228,46 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
         await saveCmsSiteSettings(siteSettings);
       }
 
+      // Sync classic/isClassic flags on anime documents with the Classic Anime section selection
+      const classicSection = sections.find(
+        (s) => s.contentSource === 'classic' || s.key === 'classic_anime'
+      );
+      if (classicSection && allAnimes.length > 0) {
+        const selectedKeys = new Set(classicSection.manualAnimeIds || []);
+        const syncTasks: Promise<void>[] = [];
+
+        for (const anime of allAnimes) {
+          const animeDocId = anime.id || anime.slug;
+          if (!animeDocId) continue;
+          const isNowClassic =
+            (anime.id ? selectedKeys.has(anime.id) : false) ||
+            (anime.slug ? selectedKeys.has(anime.slug) : false);
+          const wasClassic = Boolean(anime.classic || anime.isClassic);
+          if (isNowClassic !== wasClassic) {
+            syncTasks.push(
+              updateAnime(animeDocId, {
+                classic: isNowClassic,
+                isClassic: isNowClassic,
+              })
+            );
+          }
+        }
+
+        if (syncTasks.length > 0) {
+          await Promise.allSettled(syncTasks);
+        }
+      }
+
       await logAdminActivity(
         user?.uid || '',
         user?.email || '',
         'Updated Homepage Sections & Layout',
         'HomepageCMS',
         'homepage-layout',
-        `Reordered ${sections.length} homepage sections`
+        `Updated ${sections.length} homepage sections`
       );
 
-      onShowMessage('Homepage layout and sections saved successfully!');
+      onShowMessage('Homepage layout and Classic Anime selection saved!');
       setIsDirty(false);
       await loadData();
     } catch (err: any) {
@@ -132,9 +280,12 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
   const sourceLabels: Record<HomepageContentSource, string> = {
     featured: 'Featured Anime',
     trending: 'Trending Anime',
+    classic: 'Classic Anime (Admin Selected)',
+    top_10: 'Top 10 (Today / Week / Month)',
+    movies: 'Movies',
     popular: 'Popular Anime',
     latest_episodes: 'Latest Released Episodes',
-    ongoing: 'Currently Airing (Ongoing)',
+    ongoing: 'Currently Airing Series',
     upcoming: 'Upcoming Releases',
     completed: 'Completed Anime',
     recommended: 'Recommended Picks',
@@ -151,7 +302,7 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
         {/* Page Header (Save is in the Sticky Save Bar) */}
         <AdminPageHeader
           title="Homepage Sections & Layout"
-          description="Arrange homepage sections, display orders, algorithms, and layouts"
+          description="Arrange homepage sections, pick exact Classic Anime titles, and configure discovery"
         />
 
         {/* Discovery Algorithms Configuration */}
@@ -232,6 +383,11 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
             <div className="divide-y divide-white/5">
               {sections.map((section, index) => {
                 const isExpanded = expandedSectionIdx === index;
+                const isCuratedSection =
+                  section.contentSource === 'classic' || section.contentSource === 'manual';
+                const selectedKeys = Array.isArray(section.manualAnimeIds)
+                  ? section.manualAnimeIds
+                  : [];
 
                 return (
                   <div
@@ -268,7 +424,10 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
                         </span>
 
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {section.contentSource === 'classic' && (
+                              <Crown className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                            )}
                             <span className="text-sm font-semibold text-white truncate">
                               {section.title}
                             </span>
@@ -284,11 +443,28 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Right: Toggle + Expand chevron */}
-                      <div className="flex items-center gap-3 shrink-0">
+                      {/* Right: Quick Manage Titles button (for classic/manual) + Toggle + Expand chevron */}
+                      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                        {isCuratedSection && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSectionIdx((cur) => (cur === index ? null : index))
+                            }
+                            className="h-8 px-2.5 rounded-[6px] bg-[#1E88FF]/15 hover:bg-[#1E88FF]/25 border border-[#1E88FF]/40 text-[#60A5FA] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>
+                              {selectedKeys.length > 0
+                                ? `${selectedKeys.length} Titles`
+                                : 'Pick Titles'}
+                            </span>
+                          </button>
+                        )}
+
                         <AdminStatusBadge
                           status={section.enabled ? 'live' : 'draft'}
-                          className="shrink-0"
+                          className="shrink-0 hidden sm:inline-flex"
                         />
 
                         <button
@@ -362,13 +538,18 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
                             }
                             options={[
                               { value: 'featured', label: 'Featured Anime' },
+                              { value: 'classic', label: 'Classic Anime (Admin Selected)' },
+                              { value: 'ongoing', label: 'Currently Airing Series' },
+                              { value: 'top_10', label: 'Top 10 (Today / Week / Month)' },
                               { value: 'trending', label: 'Trending Anime' },
-                              { value: 'popular', label: 'Top Rated Anime' },
                               { value: 'latest_episodes', label: 'Latest Released Episodes' },
-                              { value: 'ongoing', label: 'Currently Airing (Ongoing)' },
+                              { value: 'popular', label: 'Popular Anime' },
+                              { value: 'movies', label: 'Movies' },
+                              { value: 'recently_added', label: 'Recently Added' },
                               { value: 'upcoming', label: 'Upcoming Releases' },
                               { value: 'completed', label: 'Completed Anime' },
                               { value: 'recommended', label: 'Recommended Picks' },
+                              { value: 'manual', label: 'Manual Selection' },
                             ]}
                             sheetTitle="Source"
                           />
@@ -410,6 +591,200 @@ export const AdminHomepageView: React.FC<AdminHomepageViewProps> = ({
                             className="w-full h-10 bg-[#0B1324] border border-white/10 focus:border-[#1E88FF] rounded-[8px] px-3 text-xs text-white outline-none font-mono"
                           />
                         </div>
+
+                        {/* Curated Anime Picker for Classic Anime / Manual sections */}
+                        {isCuratedSection && (
+                          <div className="sm:col-span-3 pt-3 mt-1 border-t border-white/10 space-y-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                                  <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                  <span>
+                                    Selected Anime Titles ({selectedKeys.length})
+                                  </span>
+                                </h4>
+                                <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                                  Only the anime titles selected below will appear in this category on the homepage.
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Selected Titles Order List */}
+                            {selectedKeys.length === 0 ? (
+                              <div className="p-3.5 rounded-[8px] bg-[#0B1324] border border-dashed border-white/15 text-xs text-[#94A3B8]">
+                                No anime selected yet. Search and pick titles below (e.g., Naruto, One Piece, Jujutsu Kaisen, Demon Slayer, Re:Zero).
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                                {selectedKeys.map((key, itemIdx) => {
+                                  const anime = findAnimeByKey(key, allAnimes);
+                                  const displayTitle = anime
+                                    ? cleanAnimeTitle(anime.title)
+                                    : key;
+
+                                  return (
+                                    <div
+                                      key={`${key}-${itemIdx}`}
+                                      className="flex items-center justify-between gap-2.5 p-2 rounded-[8px] bg-[#0B1324] border border-white/10"
+                                    >
+                                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                        <span className="w-5 text-center text-[11px] font-mono text-[#64748B] shrink-0">
+                                          {itemIdx + 1}
+                                        </span>
+                                        {anime?.poster ? (
+                                          <img
+                                            src={anime.poster}
+                                            alt={displayTitle}
+                                            className="w-8 h-11 rounded object-cover border border-white/10 shrink-0"
+                                            referrerPolicy="no-referrer"
+                                          />
+                                        ) : (
+                                          <div className="w-8 h-11 rounded bg-[#101A30] border border-white/10 shrink-0" />
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                          <p className="text-xs font-semibold text-white truncate">
+                                            {displayTitle}
+                                          </p>
+                                          <p className="text-[11px] text-[#94A3B8] truncate">
+                                            {anime
+                                              ? `${anime.status || 'Anime'}${anime.year ? ` · ${anime.year}` : ''}${anime.seasonsList?.length ? ` · ${anime.seasonsList.length} Seasons` : ''}`
+                                              : 'Saved anime ID'}
+                                          </p>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={itemIdx === 0}
+                                          onClick={() =>
+                                            handleMoveManualAnime(index, itemIdx, 'up')
+                                          }
+                                          className="p-1.5 rounded hover:bg-white/10 text-[#94A3B8] hover:text-white disabled:opacity-25 cursor-pointer"
+                                          title="Move up"
+                                        >
+                                          <MoveUp className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={itemIdx === selectedKeys.length - 1}
+                                          onClick={() =>
+                                            handleMoveManualAnime(index, itemIdx, 'down')
+                                          }
+                                          className="p-1.5 rounded hover:bg-white/10 text-[#94A3B8] hover:text-white disabled:opacity-25 cursor-pointer"
+                                          title="Move down"
+                                        >
+                                          <MoveDown className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveManualAnime(index, key)}
+                                          className="p-1.5 rounded hover:bg-red-500/15 text-[#94A3B8] hover:text-red-400 cursor-pointer"
+                                          title="Remove from category"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Search & Add from Catalog */}
+                            <div className="space-y-2 pt-1">
+                              <div className="relative">
+                                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  type="text"
+                                  value={pickerSearch}
+                                  onChange={(e) => setPickerSearch(e.target.value)}
+                                  placeholder="Search anime to add (Naruto, One Piece, JJK, Demon Slayer, Re:Zero...)"
+                                  className="w-full h-9 pl-9 pr-8 bg-[#0B1324] border border-white/10 focus:border-[#1E88FF] rounded-[8px] text-xs text-white placeholder-[#64748B] outline-none"
+                                />
+                                {pickerSearch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPickerSearch('')}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="max-h-56 overflow-y-auto rounded-[8px] bg-[#050A14]/70 border border-white/10 divide-y divide-white/5">
+                                {filteredCatalog.length === 0 ? (
+                                  <div className="p-4 text-center text-xs text-[#94A3B8]">
+                                    No matching anime found in your catalog.
+                                  </div>
+                                ) : (
+                                  filteredCatalog.slice(0, 50).map((anime) => {
+                                    const isSelected = selectedKeys.some(
+                                      (id) => id === anime.id || id === anime.slug
+                                    );
+                                    const cleanTitle = cleanAnimeTitle(anime.title);
+
+                                    return (
+                                      <button
+                                        key={getAnimeKey(anime)}
+                                        type="button"
+                                        onClick={() => handleToggleManualAnime(index, anime)}
+                                        className={`w-full flex items-center justify-between gap-2.5 p-2 text-left transition-colors cursor-pointer ${
+                                          isSelected
+                                            ? 'bg-[#1E88FF]/10 hover:bg-[#1E88FF]/15'
+                                            : 'hover:bg-white/[0.03]'
+                                        }`}
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                          {anime.poster ? (
+                                            <img
+                                              src={anime.poster}
+                                              alt={cleanTitle}
+                                              className="w-7 h-10 rounded object-cover border border-white/10 shrink-0"
+                                              referrerPolicy="no-referrer"
+                                            />
+                                          ) : (
+                                            <div className="w-7 h-10 rounded bg-[#101A30] border border-white/10 shrink-0" />
+                                          )}
+                                          <div className="min-w-0 flex-1">
+                                            <p className="text-xs font-medium text-white truncate">
+                                              {cleanTitle}
+                                            </p>
+                                            <p className="text-[11px] text-[#94A3B8] truncate">
+                                              {anime.year || 'N/A'} · {anime.status || 'ongoing'}
+                                              {anime.published === false ? ' · Draft' : ''}
+                                            </p>
+                                          </div>
+                                        </div>
+
+                                        <span
+                                          className={`px-2 py-1 rounded-[6px] text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
+                                            isSelected
+                                              ? 'bg-[#1E88FF] text-white'
+                                              : 'bg-white/5 text-[#CBD5E1] border border-white/10'
+                                          }`}
+                                        >
+                                          {isSelected ? (
+                                            <>
+                                              <Check className="w-3 h-3" />
+                                              <span>Added</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Plus className="w-3 h-3" />
+                                              <span>Add</span>
+                                            </>
+                                          )}
+                                        </span>
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

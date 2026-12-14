@@ -32,14 +32,44 @@ export interface AnimeSeasonEntry {
   id: string; // unique ID
   seasonNumber: number; // e.g. 1, 2, 3...
   title: string; // e.g. "Season 1", "Season 2: Shippuden", "Season 2: Entertainment District Arc"
+  japaneseTitle?: string;
   animeId?: string; // Optional: linked anime document ID if it's a separate series entry
   slug?: string; // Optional: linked anime slug
   poster?: string;
   banner?: string;
+  trailerUrl?: string;
+  type?: AnimeType;
   totalEpisodes?: number;
+  duration?: string;
   year?: number;
+  season?: string;
+  studio?: string;
+  rating?: number;
+  ageRating?: string;
+  audioLanguage?: string;
+  genres?: string[];
+  releaseDay?: string;
+  releaseTime?: string;
+  timezone?: string;
   status?: 'ongoing' | 'completed' | 'upcoming' | string;
   description?: string;
+  trending?: boolean;
+  isTrending?: boolean;
+  popular?: boolean;
+  isPopular?: boolean;
+  featured?: boolean;
+  isFeatured?: boolean;
+  classic?: boolean;
+  isClassic?: boolean;
+  published?: boolean;
+  seoTitle?: string;
+  metaTitle?: string;
+  seoDescription?: string;
+  metaDescription?: string;
+  seoKeywords?: string;
+  keywords?: string[];
+  createdAt?: any;
+  updatedAt?: any;
 }
 
 export interface Anime {
@@ -103,6 +133,8 @@ export interface Anime {
   isTrending?: boolean;
   popular?: boolean;
   isPopular?: boolean;
+  classic?: boolean;
+  isClassic?: boolean;
   recommended?: boolean;
   isNew?: boolean;
   isUpcoming?: boolean;

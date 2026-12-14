@@ -624,34 +624,31 @@ export const AnimeDetailView: React.FC<AnimeDetailViewProps> = ({
 
             {/* Info Column */}
             <div className="flex-1 text-center md:text-left space-y-4 w-full min-w-0">
-              {/* Metadata Badges Row */}
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
-                {anime.type && (
-                  <span className="px-2.5 py-1 rounded-lg bg-[#1A263D] border border-[#2A3A57] text-white text-xs font-semibold">
-                    {anime.type}
-                  </span>
-                )}
+              {/* Clean Unboxed Metadata Line (Zero static pill clutter) */}
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-2 gap-y-1 text-xs sm:text-[13px] font-semibold text-[#CBD5E1]">
+                {anime.type && <span className="text-white">{anime.type}</span>}
                 {anime.year && (
-                  <span className="px-2.5 py-1 rounded-lg bg-[#121D33] border border-[#223250] text-[#CBD5E1] text-xs font-medium">
-                    {anime.year}
-                  </span>
+                  <>
+                    <span className="text-white/30" aria-hidden="true">·</span>
+                    <span className="tabular-nums">{anime.year}</span>
+                  </>
                 )}
-                <span className="px-2.5 py-1 rounded-lg bg-[#121D33] border border-[#223250] text-[#CBD5E1] text-xs font-medium">
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="tabular-nums">
                   {episodes.length || anime.totalEpisodes || 0} Episodes
                 </span>
                 {anime.status && (
-                  <span className="px-2.5 py-1 rounded-lg bg-[#0B2A28] border border-[#145349] text-emerald-400 text-xs font-semibold capitalize">
-                    {anime.status}
-                  </span>
+                  <>
+                    <span className="text-white/30" aria-hidden="true">·</span>
+                    <span className="text-emerald-400 capitalize">{anime.status}</span>
+                  </>
                 )}
-                {audioBadges.map((badge) => (
-                  <span
-                    key={badge}
-                    className="px-2.5 py-1 rounded-lg bg-[#0E2444] border border-[#1E4B8A] text-[#3B9BFF] text-xs font-bold"
-                  >
-                    {badge}
-                  </span>
-                ))}
+                {audioBadges.length > 0 && (
+                  <>
+                    <span className="text-white/30" aria-hidden="true">·</span>
+                    <span className="text-[#3B9BFF]">{audioBadges.join(' / ')}</span>
+                  </>
+                )}
               </div>
 
               {/* Title & Japanese Title */}
@@ -739,13 +736,17 @@ export const AnimeDetailView: React.FC<AnimeDetailViewProps> = ({
                   onClick={() => {
                     navigate(`/anime/${anime.slug}/episode/${targetEpNum}?season=${targetSeasonNum}`);
                   }}
-                  className="h-11 sm:h-12 px-6 bg-[#1E88FF] hover:bg-[#1570d8] text-white text-sm font-bold rounded-xl transition-all inline-flex items-center justify-center gap-2 cursor-pointer relative overflow-hidden whitespace-nowrap"
+                  className="h-11 sm:h-12 px-6 bg-[#1E88FF] hover:bg-[#1570d8] text-white text-sm font-bold rounded-xl transition-all inline-flex items-center justify-center gap-2 cursor-pointer relative overflow-hidden whitespace-nowrap shadow-lg shadow-[#1E88FF]/20"
                 >
                   <Play className="w-4 h-4 fill-white shrink-0" />
-                  <span>{isContinue ? `Continue EP ${targetEpNum}` : 'Watch Now'}</span>
+                  <span>
+                    {isContinue
+                      ? `Continue S${targetSeasonNum} · EP ${targetEpNum}`
+                      : 'Watch Now'}
+                  </span>
                   {isContinue && continueProgress?.percentage && (
                     <div
-                      className="absolute bottom-0 left-0 h-1 bg-white/50"
+                      className="absolute bottom-0 left-0 h-1 bg-white/60"
                       style={{ width: `${continueProgress.percentage}%` }}
                     />
                   )}

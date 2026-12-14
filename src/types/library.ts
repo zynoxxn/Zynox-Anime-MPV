@@ -73,6 +73,8 @@ export type NotificationType =
 export interface AppNotification {
   id?: string;
   userId: string;
+  senderId?: string;
+  parentCommentId?: string;
   title: string;
   message: string;
   link?: string;

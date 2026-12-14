@@ -35,7 +35,8 @@ async function startServer() {
     console.error('[SERVER UNCAUGHT EXCEPTION]:', err);
   });
 
-  // Trust proxy for secure headers & accurate client IP behind nginx/Cloud Run
+  // Remove Express server fingerprint & trust proxy for accurate client IP behind Cloud Run/nginx
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
   // 1. Mount Production Security HTTP Headers
@@ -45,11 +46,21 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
   app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
-  // 3. General API rate limiter (200 requests per minute per IP)
+  // 3. Layered API rate limiters
   const apiLimiter = createRateLimiter({
     windowMs: 60 * 1000,
     maxRequests: 200,
     message: 'Too many API requests from this IP. Please try again in a minute.',
+  });
+  const adminApiLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: 'Too many admin API requests. Please wait a minute.',
+  });
+  const avatarApiLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: 'Too many avatar fetch requests. Please try again shortly.',
   });
   app.use('/api', apiLimiter);
 
@@ -68,14 +79,14 @@ async function startServer() {
     res.json(validateVideoUrlServer(url));
   });
 
-  // Privileged Admin API routes (server-side token verification and authorization)
-  app.use('/api/admin', adminRoutes);
+  // Privileged Admin API routes (rate-limited + server-side token verification & authorization)
+  app.use('/api/admin', adminApiLimiter, adminRoutes);
 
   // Community Submission API routes (rate-limited and sanitized)
   app.use('/api', communityRoutes);
 
-  // Google Drive Profile Pictures (PFPs) API route
-  app.use('/api/drive-avatars', driveAvatarsRouter);
+  // Google Drive Profile Pictures (PFPs) API route (rate-limited)
+  app.use('/api/drive-avatars', avatarApiLimiter, driveAvatarsRouter);
 
   // Dynamic SEO endpoints (/robots.txt and /sitemap.xml)
   app.get('/robots.txt', (req, res) => {

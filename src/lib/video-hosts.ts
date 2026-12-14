@@ -75,6 +75,22 @@ export function transformStreamUrl(rawUrl?: string | null): {
     url = extracted;
   }
 
+  // Strictly block dangerous URI schemes before any playback or iframe rendering
+  const normalizedCheck = url.trim().toLowerCase();
+  if (
+    normalizedCheck.startsWith('javascript:') ||
+    normalizedCheck.startsWith('data:') ||
+    normalizedCheck.startsWith('vbscript:') ||
+    normalizedCheck.startsWith('file:') ||
+    normalizedCheck.includes('javascript%3a') ||
+    normalizedCheck.includes('data%3a') ||
+    (!normalizedCheck.startsWith('https://') &&
+      !normalizedCheck.startsWith('http://') &&
+      !normalizedCheck.startsWith('blob:'))
+  ) {
+    return { url: '', isDirect: false, isIframe: false, provider: 'Blocked' };
+  }
+
   // Check for direct video formats (mp4, webm, ogg, mkv, mov)
   const isDirectVideo =
     /\.(mp4|webm|ogg|mov|mkv)($|\?)/i.test(url) ||
@@ -97,6 +113,7 @@ export function transformStreamUrl(rawUrl?: string | null): {
   const lowerUrl = url.toLowerCase();
   if (
     lowerUrl.includes('short.ink') ||
+    lowerUrl.includes('short.icu') ||
     lowerUrl.includes('abysscdn.com') ||
     lowerUrl.includes('abyss.to') ||
     lowerUrl.includes('abyssplayer.com')
@@ -303,7 +320,20 @@ export function isAbyssPlayerUrl(rawUrl?: string | null): boolean {
     lower.includes('abyssplayer.com') ||
     lower.includes('abysscdn.com') ||
     lower.includes('abyss.to') ||
-    lower.includes('short.ink')
+    lower.includes('short.ink') ||
+    lower.includes('short.icu')
   );
+}
+
+/**
+ * Safely extracts a clean HTTPS Abyss stream URL from either a direct URL or full <iframe> code.
+ */
+export function extractAbyssStreamUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const extracted = extractIframeSrc(raw) || raw.trim();
+  if (!extracted) return null;
+  const validation = validateVideoUrl(extracted);
+  if (!validation.isValid) return null;
+  return isAbyssPlayerUrl(extracted) ? extracted : null;
 }
 

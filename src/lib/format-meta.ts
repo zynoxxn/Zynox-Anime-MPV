@@ -51,10 +51,11 @@ export function formatCardAudioLabel(anime: Partial<Anime> & Record<string, any>
 }
 
 /**
- * Formats total episodes count for anime poster card bottom-corner badges.
- * Handles single-season, multi-season sum, active season overrides, and movies.
+ * Formats season + total episodes count for anime poster card bottom-corner badges.
+ * Handles single-season, multi-season range/sum, active season overrides, and movies.
  */
 export function formatCardEpisodesBadge(anime: Partial<Anime> & Record<string, any>): {
+  seasonLabel: string;
   prefix: string;
   count: string;
   fullLabel: string;
@@ -63,48 +64,83 @@ export function formatCardEpisodesBadge(anime: Partial<Anime> & Record<string, a
   const directCount = Number(anime.totalEpisodes || anime.episodesCount || 0) || 0;
 
   let resolvedCount = directCount;
+  let seasonLabel = '';
 
   if (Array.isArray(anime.seasonsList) && anime.seasonsList.length > 0) {
     if (anime.activeSeasonNumber) {
+      seasonLabel = `S${anime.activeSeasonNumber}`;
       const activeSeason = anime.seasonsList.find(
         (s) => Number(s.seasonNumber) === Number(anime.activeSeasonNumber)
       );
       if (activeSeason?.totalEpisodes && Number(activeSeason.totalEpisodes) > 0) {
         resolvedCount = Number(activeSeason.totalEpisodes);
       }
-    } else if (anime.seasonsList.length > 1) {
-      const seasonsSum = anime.seasonsList.reduce(
-        (sum, s) => sum + (Number(s.totalEpisodes) || 0),
-        0
-      );
-      if (seasonsSum > 0) {
-        resolvedCount = Math.max(directCount, seasonsSum);
+    } else {
+      const seasonNumbers = anime.seasonsList
+        .map((s) => Number(s.seasonNumber) || 1)
+        .filter((n) => n > 0)
+        .sort((a, b) => a - b);
+
+      if (seasonNumbers.length === 1) {
+        seasonLabel = `S${seasonNumbers[0]}`;
+      } else if (seasonNumbers.length > 1) {
+        const minS = seasonNumbers[0];
+        const maxS = seasonNumbers[seasonNumbers.length - 1];
+        seasonLabel = minS === maxS ? `S${minS}` : `S${minS}-${maxS}`;
       }
-    } else if (resolvedCount <= 0) {
-      const firstSeasonEps = Number(anime.seasonsList[0]?.totalEpisodes || 0);
-      if (firstSeasonEps > 0) {
-        resolvedCount = firstSeasonEps;
+
+      if (anime.seasonsList.length > 1) {
+        const seasonsSum = anime.seasonsList.reduce(
+          (sum, s) => sum + (Number(s.totalEpisodes) || 0),
+          0
+        );
+        if (seasonsSum > 0) {
+          resolvedCount = Math.max(directCount, seasonsSum);
+        }
+      } else if (resolvedCount <= 0) {
+        const firstSeasonEps = Number(anime.seasonsList[0]?.totalEpisodes || 0);
+        if (firstSeasonEps > 0) {
+          resolvedCount = firstSeasonEps;
+        }
       }
     }
+  } else if (anime.activeSeasonNumber) {
+    seasonLabel = `S${anime.activeSeasonNumber}`;
+  } else if (!isMovie) {
+    const titleSeasonMatch = String(anime.title || '').match(/\bseason\s*(\d+)\b/i);
+    seasonLabel = titleSeasonMatch ? `S${titleSeasonMatch[1]}` : 'S1';
   }
 
   if (isMovie && resolvedCount <= 1) {
-    return { prefix: '', count: 'Movie', fullLabel: 'Movie' };
+    return { seasonLabel: '', prefix: '', count: 'Movie', fullLabel: 'Movie' };
   }
+
+  const finalSeason = seasonLabel || 'S1';
 
   if (resolvedCount > 0) {
     return {
+      seasonLabel: finalSeason,
       prefix: 'EP',
       count: String(resolvedCount),
-      fullLabel: `EP ${resolvedCount}`,
+      fullLabel: `${finalSeason} · EP ${resolvedCount}`,
     };
   }
 
   if (String(anime.status || '').trim().toLowerCase() === 'upcoming') {
-    return { prefix: '', count: 'TBA', fullLabel: 'TBA' };
+    return {
+      seasonLabel: finalSeason,
+      prefix: '',
+      count: 'TBA',
+      fullLabel: `${finalSeason} · TBA`,
+    };
   }
 
-  return { prefix: 'EP', count: '12', fullLabel: 'EP 12' };
+  return {
+    seasonLabel: finalSeason,
+    prefix: 'EP',
+    count: '12',
+    fullLabel: `${finalSeason} · EP 12`,
+  };
 }
 
 /**

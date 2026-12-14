@@ -2,7 +2,7 @@ import React from 'react';
 import type { Anime } from '../types/anime';
 import { Star, ChevronRight, MessageSquare, Compass, Sparkles } from 'lucide-react';
 import { getOptimizedImageUrl } from '../lib/image-optimizer';
-import { cleanAnimeTitle } from '../lib/firestore/anime';
+import { cleanAnimeTitle, getLatestSeasonPoster } from '../lib/firestore/anime';
 import { formatCardAudioLabel } from '../lib/format-meta';
 
 interface RightSidebarProps {
@@ -77,7 +77,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                   </span>
                   <div className="w-9 h-12 rounded-lg bg-[#050A14] overflow-hidden shrink-0 border border-white/10 group-hover:border-[#1E88FF]/50 transition-colors duration-150">
                     <img
-                      src={getOptimizedImageUrl(anime.poster, { width: 100, fallbackType: 'poster' })}
+                      src={getOptimizedImageUrl(getLatestSeasonPoster(anime), { width: 100, fallbackType: 'poster' })}
                       alt={anime.title}
                       loading="lazy"
                       decoding="async"

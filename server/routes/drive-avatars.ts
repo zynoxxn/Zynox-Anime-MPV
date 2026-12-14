@@ -18,32 +18,42 @@ interface CachedDriveData {
   }>;
 }
 
-// In-memory cache with 5 minute TTL (300,000 ms)
+// In-memory cache with 5 minute TTL (300,000 ms) and max size cap
 const folderCache = new Map<string, CachedDriveData>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 50;
+const DRIVE_FOLDER_ID_REGEX = /^[a-zA-Z0-9_-]{10,64}$/;
 
 export async function fetchGoogleDriveFolderAvatars(folderId: string = DEFAULT_DRIVE_FOLDER_ID, forceRefresh = false) {
-  const cached = folderCache.get(folderId);
+  const cleanFolderId = folderId.trim();
+  if (!DRIVE_FOLDER_ID_REGEX.test(cleanFolderId)) {
+    throw new Error('Invalid Google Drive folder ID');
+  }
+
+  const cached = folderCache.get(cleanFolderId);
   const now = Date.now();
 
   if (!forceRefresh && cached && (now - cached.timestamp < CACHE_TTL_MS)) {
     return cached.avatars;
   }
 
-  const cleanFolderId = folderId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!cleanFolderId) {
-    throw new Error('Invalid Google Drive folder ID');
-  }
+  const folderUrl = `https://drive.google.com/drive/folders/${encodeURIComponent(cleanFolderId)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
 
-  const folderUrl = `https://drive.google.com/drive/folders/${cleanFolderId}`;
-  
-  const response = await fetch(folderUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(folderUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!response.ok) {
     throw new Error(`Failed to fetch Google Drive folder (HTTP ${response.status})`);
@@ -109,6 +119,11 @@ export async function fetchGoogleDriveFolderAvatars(folderId: string = DEFAULT_D
     }
   }
 
+  if (folderCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = folderCache.keys().next().value;
+    if (oldest) folderCache.delete(oldest);
+  }
+
   folderCache.set(cleanFolderId, {
     folderId: cleanFolderId,
     timestamp: now,
@@ -130,6 +145,14 @@ router.get('/', async (req, res) => {
       ? req.query.folderId.trim()
       : DEFAULT_DRIVE_FOLDER_ID;
 
+    if (!DRIVE_FOLDER_ID_REGEX.test(folderId)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid folderId format.',
+        avatars: [],
+      });
+    }
+
     const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
 
     const avatars = await fetchGoogleDriveFolderAvatars(folderId, forceRefresh);
@@ -137,7 +160,7 @@ router.get('/', async (req, res) => {
     res.json({
       success: true,
       folderId,
-      folderUrl: `https://drive.google.com/drive/folders/${folderId}`,
+      folderUrl: `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`,
       count: avatars.length,
       cached: !forceRefresh && folderCache.has(folderId),
       avatars,
@@ -146,7 +169,7 @@ router.get('/', async (req, res) => {
     console.error('[DRIVE AVATARS ERROR]:', error);
     res.status(500).json({
       success: false,
-      error: error.message || 'Failed to fetch avatars from Google Drive',
+      error: 'Failed to load avatars at this time.',
       avatars: [],
     });
   }

@@ -35,8 +35,10 @@ export async function submitAnimeRequest(data: {
   message?: string;
 }): Promise<string> {
   try {
+    // Strip private email from publicly readable request board documents
+    const { userEmail: _omittedEmail, ...publicSafeData } = data;
     const docRef = await addDoc(collection(db, REQUESTS_COLLECTION), {
-      ...data,
+      ...publicSafeData,
       status: 'pending' as RequestStatus,
       createdAt: serverTimestamp(),
     });

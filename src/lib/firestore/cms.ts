@@ -649,24 +649,157 @@ export async function deleteHeroBannersForAnime(animeIdOrSlug: string): Promise<
 // ==========================================
 // 11. HOMEPAGE SECTIONS CMS
 // ==========================================
+export const HOMEPAGE_BLUEPRINT_VERSION = 4;
+
+export const DEFAULT_CLASSIC_SECTION: CmsHomepageSection = {
+  id: 'sec-classic',
+  key: 'classic_anime',
+  title: 'Classic Anime',
+  subtitle: 'All-time fan favorites curated by admin',
+  enabled: true,
+  displayOrder: 2,
+  layout: 'carousel',
+  contentSource: 'classic',
+  manualAnimeIds: [],
+  maxItems: 12,
+  blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+};
+
 export const DEFAULT_HOMEPAGE_SECTIONS: CmsHomepageSection[] = [
-  { id: 'sec-hero', key: 'hero', title: 'Spotlight Banner', enabled: true, displayOrder: 1, layout: 'slider', contentSource: 'featured', maxItems: 5 },
-  { id: 'sec-trending', key: 'trending', title: 'Trending This Week', subtitle: 'Most watched anime across Zynox stream network', enabled: true, displayOrder: 2, layout: 'carousel', contentSource: 'trending', maxItems: 10 },
-  { id: 'sec-latest-eps', key: 'latest_episodes', title: 'Latest Released Episodes', subtitle: 'Fresh episodes uploaded in Multi Audio', enabled: true, displayOrder: 3, layout: 'grid', contentSource: 'latest_episodes', maxItems: 12 },
-  { id: 'sec-popular', key: 'popular', title: 'Top Ranked Anime', subtitle: 'Highest rated masterpiece series', enabled: true, displayOrder: 4, layout: 'ranked', contentSource: 'popular', maxItems: 10 },
-  { id: 'sec-ongoing', key: 'ongoing', title: 'Currently Airing Series', subtitle: 'Broadcast schedule ongoing', enabled: true, displayOrder: 5, layout: 'carousel', contentSource: 'ongoing', maxItems: 10 },
-  { id: 'sec-upcoming', key: 'upcoming', title: 'Upcoming Anime Hype', subtitle: 'Highly anticipated upcoming releases', enabled: true, displayOrder: 6, layout: 'carousel', contentSource: 'upcoming', maxItems: 10 },
-  { id: 'sec-completed', key: 'completed', title: 'Completed Masterpieces', subtitle: 'Binge the full series start to finish', enabled: true, displayOrder: 7, layout: 'carousel', contentSource: 'completed', maxItems: 10 },
+  {
+    id: 'sec-hero',
+    key: 'hero',
+    title: 'Spotlight Banner',
+    enabled: true,
+    displayOrder: 1,
+    layout: 'slider',
+    contentSource: 'featured',
+    maxItems: 5,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  DEFAULT_CLASSIC_SECTION,
+  {
+    id: 'sec-ongoing',
+    key: 'ongoing',
+    title: 'Currently Airing Series',
+    subtitle: 'Broadcast schedule ongoing',
+    enabled: true,
+    displayOrder: 3,
+    layout: 'carousel',
+    contentSource: 'ongoing',
+    maxItems: 12,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  {
+    id: 'sec-top10',
+    key: 'top_10',
+    title: 'Top 10',
+    subtitle: 'Most popular today, this week & this month',
+    enabled: true,
+    displayOrder: 4,
+    layout: 'ranked',
+    contentSource: 'top_10',
+    maxItems: 10,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  {
+    id: 'sec-trending',
+    key: 'trending',
+    title: 'Trending Anime',
+    subtitle: 'Most watched anime across Zynox stream network',
+    enabled: true,
+    displayOrder: 5,
+    layout: 'carousel',
+    contentSource: 'trending',
+    maxItems: 12,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  {
+    id: 'sec-latest-eps',
+    key: 'latest_episodes',
+    title: 'Latest Released Episodes',
+    subtitle: 'Fresh episodes uploaded in Multi Audio',
+    enabled: true,
+    displayOrder: 6,
+    layout: 'grid',
+    contentSource: 'latest_episodes',
+    maxItems: 12,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  {
+    id: 'sec-popular',
+    key: 'popular',
+    title: 'Popular Anime',
+    subtitle: 'Highest rated fan favorite series',
+    enabled: true,
+    displayOrder: 7,
+    layout: 'carousel',
+    contentSource: 'popular',
+    maxItems: 12,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
+  {
+    id: 'sec-movies',
+    key: 'movies',
+    title: 'Movies',
+    subtitle: 'Feature-length anime movies & specials',
+    enabled: true,
+    displayOrder: 8,
+    layout: 'carousel',
+    contentSource: 'movies',
+    maxItems: 12,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  },
 ];
+
+function normalizeHomepageBlueprint(sections: CmsHomepageSection[]): CmsHomepageSection[] {
+  if (!sections || sections.length === 0) return DEFAULT_HOMEPAGE_SECTIONS;
+
+  // If already saved under the current blueprint version, keep only current-version docs sorted by displayOrder
+  const currentSections = sections.filter((s) => s.blueprintVersion === HOMEPAGE_BLUEPRINT_VERSION);
+  if (currentSections.length > 0) {
+    return [...currentSections].sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+  }
+
+  // Migrate legacy homepage config into the new blueprint while preserving admin's Classic Anime picks & hero toggle
+  const existingClassic = sections.find(
+    (s) => s.id === 'sec-classic' || s.key === 'classic_anime' || s.contentSource === 'classic'
+  );
+  const existingHero = sections.find(
+    (s) => s.id === 'sec-hero' || s.key === 'hero' || s.contentSource === 'featured'
+  );
+
+  return DEFAULT_HOMEPAGE_SECTIONS.map((sec) => {
+    if (sec.key === 'classic_anime' && existingClassic) {
+      return {
+        ...sec,
+        manualAnimeIds: Array.isArray(existingClassic.manualAnimeIds)
+          ? existingClassic.manualAnimeIds
+          : [],
+        enabled: existingClassic.enabled !== false,
+      };
+    }
+    if (sec.key === 'hero' && existingHero) {
+      return {
+        ...sec,
+        enabled: existingHero.enabled !== false,
+      };
+    }
+    return { ...sec };
+  });
+}
 
 let memoryHomepageSections: CmsHomepageSection[] | null = null;
 
 export function getCachedHomepageSections(): CmsHomepageSection[] {
-  if (memoryHomepageSections && memoryHomepageSections.length > 0) return memoryHomepageSections;
+  if (memoryHomepageSections && memoryHomepageSections.length > 0) {
+    return normalizeHomepageBlueprint(memoryHomepageSections);
+  }
   const cached = getStoredCache<CmsHomepageSection[]>('cms_homepage_sections', []);
   if (cached && cached.length > 0) {
-    memoryHomepageSections = cached;
-    return cached;
+    const normalized = normalizeHomepageBlueprint(cached);
+    memoryHomepageSections = normalized;
+    return normalized;
   }
   return [];
 }
@@ -675,11 +808,13 @@ export async function getCmsHomepageSections(): Promise<CmsHomepageSection[]> {
   try {
     const snap = await withTimeout(getDocs(collection(db, CMS_HOMEPAGE_SECTIONS)), 2000, null);
     if (snap && !snap.empty) {
-      const list = snap.docs.map((d) => ({ ...(d.data() as CmsHomepageSection), id: d.id }));
-      const sorted = list.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-      memoryHomepageSections = sorted;
-      setStoredCache('cms_homepage_sections', sorted);
-      return sorted;
+      const list = snap.docs
+        .filter((d) => d.id !== CMS_META_DOC_ID && d.id !== '__meta__')
+        .map((d) => ({ ...(d.data() as CmsHomepageSection), id: d.id }));
+      const normalized = normalizeHomepageBlueprint(list);
+      memoryHomepageSections = normalized;
+      setStoredCache('cms_homepage_sections', normalized);
+      return normalized;
     }
   } catch (err) {
     console.warn('Using default CMS homepage sections:', err);
@@ -690,12 +825,82 @@ export async function getCmsHomepageSections(): Promise<CmsHomepageSection[]> {
 
 export async function saveCmsHomepageSection(section: CmsHomepageSection): Promise<void> {
   const docRef = doc(db, CMS_HOMEPAGE_SECTIONS, section.id || section.key);
-  await setDoc(docRef, sanitize(section), { merge: true });
+  await setDoc(
+    docRef,
+    sanitize({ ...section, blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION }),
+    { merge: true }
+  );
 }
 
 export async function saveCmsHomepageSections(sections: CmsHomepageSection[]): Promise<void> {
-  for (const s of sections) {
+  const normalized = [...sections].map((sec, idx) => ({
+    ...sec,
+    displayOrder: sec.displayOrder || idx + 1,
+    blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+  }));
+
+  const activeDocIds = new Set(normalized.map((s) => s.id || s.key));
+  for (const s of normalized) {
     await saveCmsHomepageSection(s);
+  }
+
+  // Remove stale legacy section docs that are no longer part of the blueprint
+  try {
+    const existingSnap = await getDocs(collection(db, CMS_HOMEPAGE_SECTIONS));
+    for (const d of existingSnap.docs) {
+      if (d.id !== CMS_META_DOC_ID && d.id !== '__meta__' && !activeDocIds.has(d.id)) {
+        await deleteDoc(doc(db, CMS_HOMEPAGE_SECTIONS, d.id));
+      }
+    }
+  } catch (err) {
+    console.warn('Could not clean up stale homepage sections:', err);
+  }
+
+  const sorted = normalized.sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+  memoryHomepageSections = sorted;
+  setStoredCache('cms_homepage_sections', sorted);
+}
+
+export async function syncAnimeInClassicSection(
+  animeId: string,
+  animeSlug: string,
+  isClassic: boolean
+): Promise<void> {
+  try {
+    const sections = await getCmsHomepageSections();
+    const target = sections.find(
+      (s) => s.contentSource === 'classic' || s.key === 'classic_anime' || s.id === 'sec-classic'
+    );
+    if (!target) return;
+
+    const currentIds = Array.isArray(target.manualAnimeIds) ? [...target.manualAnimeIds] : [];
+    const keyToStore = (animeId || animeSlug || '').trim();
+    if (!keyToStore) return;
+
+    const matchKey = (id: string) =>
+      (animeId && id === animeId) || (animeSlug && id === animeSlug);
+
+    let updatedIds: string[];
+    if (isClassic) {
+      if (currentIds.some(matchKey)) return;
+      updatedIds = [...currentIds, keyToStore];
+    } else {
+      if (!currentIds.some(matchKey)) return;
+      updatedIds = currentIds.filter((id) => !matchKey(id));
+    }
+
+    const updatedSection: CmsHomepageSection = {
+      ...target,
+      manualAnimeIds: updatedIds,
+      blueprintVersion: HOMEPAGE_BLUEPRINT_VERSION,
+    };
+
+    const nextSections = sections.map((s) =>
+      s.id === updatedSection.id ? updatedSection : s
+    );
+    await saveCmsHomepageSections(nextSections);
+  } catch (err) {
+    console.warn('Failed to sync anime in Classic Anime section:', err);
   }
 }
 

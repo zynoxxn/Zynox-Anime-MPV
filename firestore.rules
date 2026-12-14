@@ -2,9 +2,9 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ==========================================
-    // ZYNOX ANIME — HARDENED ZERO-TRUST RULES
-    // ==========================================
+    // ====================================================
+    // ZYNOX ANIME — HARDENED ZERO-TRUST SECURITY RULES v2
+    // ====================================================
 
     function isAuthenticated() {
       return request.auth != null;
@@ -14,15 +14,37 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    // Path variable guard: prevents ID poisoning & oversized path keys
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-:.]+$');
+    }
+
     function userDocExists() {
       return isAuthenticated() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
     function userRole() {
-      return userDocExists()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-        : 'user';
+      return userDocExists() ? currentUserData().get('role', 'user') : 'user';
+    }
+
+    function isAccountActive() {
+      return !userDocExists() || (
+        currentUserData().get('status', 'active') == 'active'
+      );
+    }
+
+    function canPostComments() {
+      return isAuthenticated() && isAccountActive() && (
+        !userDocExists() || currentUserData().get('commentingRestricted', false) != true
+      );
     }
 
     function isSuperAdmin() {
@@ -30,6 +52,7 @@ service cloud.firestore {
         (request.auth.token.email != null &&
          request.auth.token.email_verified == true &&
          request.auth.token.email.lower() == 'zairoxmax2.0@gmail.com') ||
+        request.auth.token.role == 'super_admin' ||
         userRole() == 'super_admin'
       );
     }
@@ -57,11 +80,60 @@ service cloud.firestore {
       return isAdmin() || (isAuthenticated() && userRole() in ['editor', 'moderator']);
     }
 
+    function isSafeLink(url) {
+      return url == null || url == '' || (
+        url is string &&
+        url.size() <= 500 &&
+        (url.matches('^/.*') || url.matches('^https?://.*'))
+      );
+    }
+
     function isValidViewsIncrement() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount']) &&
         request.resource.data.viewsCount is int &&
         request.resource.data.viewsCount >= resource.data.get('viewsCount', 0) &&
         request.resource.data.viewsCount <= resource.data.get('viewsCount', 0) + 5;
+    }
+
+    // Standalone validation helpers (Anti-Update-Gap)
+    function isValidUserProfileFields(data) {
+      return (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100)) &&
+        (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('avatar' in data) || data.avatar == null || (data.avatar is string && data.avatar.size() <= 250000)) &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidCommentPayload(data) {
+      return data.userId == request.auth.uid &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 1000 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 100)) &&
+        (!('userRole' in data) || data.userRole == 'user' || (data.userRole == 'moderator' && isModeratorOrAdmin()) || (data.userRole == 'admin' && isAdmin()));
+    }
+
+    function isValidNotificationPayload(data) {
+      return data.userId is string &&
+        data.userId.size() >= 1 &&
+        data.userId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 200 &&
+        data.message is string &&
+        data.message.size() >= 1 &&
+        data.message.size() <= 1000 &&
+        (!('link' in data) || isSafeLink(data.link)) &&
+        (!('read' in data) || data.read == false);
+    }
+
+    function isValidCommentReplyNotification(data) {
+      return isAuthenticated() &&
+        data.type == 'comment_reply' &&
+        data.senderId == request.auth.uid &&
+        data.parentCommentId is string &&
+        isValidId(data.parentCommentId) &&
+        exists(/databases/$(database)/documents/comments/$(data.parentCommentId)) &&
+        get(/databases/$(database)/documents/comments/$(data.parentCommentId)).data.userId == data.userId;
     }
 
     // Default deny catch-all
@@ -75,185 +147,200 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // User profile documents: single-doc get allowed for public profiles/avatars; full listing restricted to admins
+    // User profile documents: STRICT PII isolation (only owner or admin can read)
     match /users/{userId} {
-      allow get: if true;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isAuthenticated() &&
-        request.auth.uid == userId &&
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
         request.resource.data.uid == userId &&
         (!('role' in request.resource.data) || request.resource.data.role == 'user') &&
         (!('status' in request.resource.data) || request.resource.data.status == 'active') &&
-        (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100)) &&
-        (!('bio' in request.resource.data) || request.resource.data.bio == null || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500));
-      allow update: if isAuthenticated() && (
+        (!('commentingRestricted' in request.resource.data) || request.resource.data.commentingRestricted == false) &&
+        isValidUserProfileFields(request.resource.data);
+      allow update: if isValidId(userId) && isAuthenticated() && (
         isSuperAdmin() ||
         (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid'])) ||
-        (request.auth.uid == userId &&
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid', 'createdAt', 'status']) &&
-         (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100)) &&
-         (!('bio' in request.resource.data) || request.resource.data.bio == null || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500)))
+        (isOwner(userId) &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'uid', 'createdAt', 'status', 'commentingRestricted']) &&
+         isValidUserProfileFields(request.resource.data))
       );
-      allow delete: if isSuperAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     // Anime catalog (public reads ONLY published items; editors/admins can read & manage all)
     match /anime/{animeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(animeId) && isEditorOrAdmin();
+      allow update: if isValidId(animeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
     match /Anime/{animeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(animeId) && isEditorOrAdmin();
+      allow update: if isValidId(animeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
     match /animes/{animeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(animeId) && isEditorOrAdmin();
+      allow update: if isValidId(animeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
 
     // Episodes collection (public reads ONLY published episodes; editors/admins manage all)
     match /episodes/{episodeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(episodeId) && isEditorOrAdmin();
+      allow update: if isValidId(episodeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
     match /Episodes/{episodeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(episodeId) && isEditorOrAdmin();
+      allow update: if isValidId(episodeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
     match /episode/{episodeId} {
       allow read: if resource.data.get('published', true) != false || isEditorOrAdmin();
-      allow create, delete: if isEditorOrAdmin();
-      allow update: if isEditorOrAdmin() || (
+      allow create, delete: if isValidId(episodeId) && isEditorOrAdmin();
+      allow update: if isValidId(episodeId) && (isEditorOrAdmin() || (
         resource.data.get('published', true) != false && isValidViewsIncrement()
-      );
+      ));
     }
 
     // Watch Progress - Strict User Isolation
     match /watchProgress/{progressId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAuthenticated() && (
+      allow create: if isValidId(progressId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(progressId) && isAuthenticated() && (
         (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid) ||
         isAdmin()
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(progressId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
     // Watch History - Strict User Isolation
     match /watchHistory/{historyId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAuthenticated() && (
+      allow create: if isValidId(historyId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(historyId) && isAuthenticated() && (
         (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid) ||
         isAdmin()
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(historyId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
     // Watchlist - Strict User Isolation
     match /watchlist/{watchlistId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAuthenticated() && (
+      allow create: if isValidId(watchlistId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(watchlistId) && isAuthenticated() && (
         (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid) ||
         isAdmin()
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(watchlistId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
     // Favorites - Strict User Isolation
     match /favorites/{favoriteId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAuthenticated() && (
+      allow create: if isValidId(favoriteId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(favoriteId) && isAuthenticated() && (
         (resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid) ||
         isAdmin()
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(favoriteId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
-    // Notifications - Strict Recipient Protection
+    // Notifications - Strict Anti-Spoofing & Recipient Protection
     match /notifications/{notificationId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() &&
-        request.resource.data.userId is string &&
-        request.resource.data.userId.size() <= 128 &&
-        (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200)) &&
-        (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 1000));
-      allow update: if isAuthenticated() && (
-        (resource.data.userId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])) ||
+      allow create: if isValidId(notificationId) &&
+        isValidNotificationPayload(request.resource.data) && (
+          isStaff() ||
+          isValidCommentReplyNotification(request.resource.data)
+        );
+      allow update: if isValidId(notificationId) && isAuthenticated() && (
+        (resource.data.userId == request.auth.uid &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+         request.resource.data.read is bool) ||
         isAdmin()
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(notificationId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
     }
 
-    // Community Anime Requests - Bounded size and enforced pending initial state
+    // Community Anime Requests - Bounded size, safe links, no spoofed userId, enforced pending state
     match /animeRequests/{requestId} {
       allow read: if true;
-      allow create: if request.resource.data.keys().hasAny(['title', 'animeTitle']) &&
+      allow create: if isValidId(requestId) &&
+        request.resource.data.keys().hasAny(['title', 'animeTitle']) &&
+        !('userEmail' in request.resource.data) &&
+        (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 200)) &&
+        (!('animeTitle' in request.resource.data) || (request.resource.data.animeTitle is string && request.resource.data.animeTitle.size() >= 1 && request.resource.data.animeTitle.size() <= 200)) &&
+        (!('reason' in request.resource.data) || (request.resource.data.reason is string && request.resource.data.reason.size() <= 500)) &&
+        (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 1500)) &&
+        (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 2000)) &&
+        (!('animeUrl' in request.resource.data) || isSafeLink(request.resource.data.animeUrl)) &&
+        (!('status' in request.resource.data) || request.resource.data.status == 'pending') &&
+        (!('userId' in request.resource.data) || request.resource.data.userId == null || (isAuthenticated() && request.resource.data.userId == request.auth.uid));
+      allow update, delete: if isValidId(requestId) && isModeratorOrAdmin();
+    }
+    match /requests/{requestId} {
+      allow read: if true;
+      allow create: if isValidId(requestId) &&
+        request.resource.data.keys().hasAny(['title', 'animeTitle']) &&
+        !('userEmail' in request.resource.data) &&
         (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 200)) &&
         (!('animeTitle' in request.resource.data) || (request.resource.data.animeTitle is string && request.resource.data.animeTitle.size() >= 1 && request.resource.data.animeTitle.size() <= 200)) &&
         (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 2000)) &&
         (!('status' in request.resource.data) || request.resource.data.status == 'pending') &&
         (!('userId' in request.resource.data) || request.resource.data.userId == null || (isAuthenticated() && request.resource.data.userId == request.auth.uid));
-      allow update, delete: if isModeratorOrAdmin();
-    }
-    match /requests/{requestId} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().hasAny(['title', 'animeTitle']) &&
-        (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 2000)) &&
-        (!('status' in request.resource.data) || request.resource.data.status == 'pending');
-      allow update, delete: if isModeratorOrAdmin();
+      allow update, delete: if isValidId(requestId) && isModeratorOrAdmin();
     }
 
     // Video Episode Problem Reports
     match /episodeReports/{reportId} {
       allow read: if isModeratorOrAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create: if request.resource.data.keys().hasAny(['issueType', 'reason']) &&
+      allow create: if isValidId(reportId) &&
+        request.resource.data.keys().hasAny(['issueType', 'reason']) &&
         (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 2000)) &&
         (!('status' in request.resource.data) || request.resource.data.status == 'open') &&
         (!('userId' in request.resource.data) || request.resource.data.userId == null || (isAuthenticated() && request.resource.data.userId == request.auth.uid));
-      allow update, delete: if isModeratorOrAdmin();
+      allow update, delete: if isValidId(reportId) && isModeratorOrAdmin();
     }
     match /reports/{reportId} {
       allow read: if isModeratorOrAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create: if request.resource.data.keys().hasAny(['issueType', 'reason']) &&
+      allow create: if isValidId(reportId) &&
+        request.resource.data.keys().hasAny(['issueType', 'reason']) &&
         (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 2000)) &&
-        (!('status' in request.resource.data) || request.resource.data.status == 'open');
-      allow update, delete: if isModeratorOrAdmin();
+        (!('status' in request.resource.data) || request.resource.data.status == 'open') &&
+        (!('userId' in request.resource.data) || request.resource.data.userId == null || (isAuthenticated() && request.resource.data.userId == request.auth.uid));
+      allow update, delete: if isValidId(reportId) && isModeratorOrAdmin();
     }
 
-    // Community Discussions & Comments
+    // Community Discussions & Comments (enforces comment bans, role spoofing guard, and strict bounds)
     match /comments/{commentId} {
       allow read: if resource.data.get('isHidden', false) != true ||
         isModeratorOrAdmin() ||
         (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated() &&
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.content is string &&
-        request.resource.data.content.size() >= 1 &&
-        request.resource.data.content.size() <= 1000 &&
+      allow create: if isValidId(commentId) &&
+        canPostComments() &&
+        isValidCommentPayload(request.resource.data) &&
         (!('likesCount' in request.resource.data) || request.resource.data.likesCount == 0) &&
+        (!('repliesCount' in request.resource.data) || request.resource.data.repliesCount == 0) &&
+        (!('reportsCount' in request.resource.data) || request.resource.data.reportsCount == 0) &&
         (!('isHidden' in request.resource.data) || request.resource.data.isHidden == false);
-      allow update: if isAuthenticated() && (
+      allow update: if isValidId(commentId) && isAuthenticated() && (
         (resource.data.userId == request.auth.uid &&
+         canPostComments() &&
          request.resource.data.userId == request.auth.uid &&
-         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'isEdited', 'updatedAt']) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'isSpoiler', 'isEdited', 'updatedAt']) &&
          request.resource.data.content is string &&
          request.resource.data.content.size() >= 1 &&
          request.resource.data.content.size() <= 1000) ||
@@ -269,218 +356,224 @@ service cloud.firestore {
          request.resource.data.reportsCount is int &&
          request.resource.data.reportsCount == resource.data.get('reportsCount', 0) + 1)
       );
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
+      allow delete: if isValidId(commentId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
     }
 
     // Comment Likes
     match /commentLikes/{likeId} {
       allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create: if isValidId(likeId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
       allow update: if false;
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
+      allow delete: if isValidId(likeId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
     }
 
     // Comment Reports
     match /commentReports/{reportId} {
       allow read: if isModeratorOrAdmin() || (isAuthenticated() && resource.data.reporterUserId == request.auth.uid);
-      allow create: if isAuthenticated() && request.resource.data.reporterUserId == request.auth.uid;
-      allow update, delete: if isModeratorOrAdmin();
+      allow create: if isValidId(reportId) && isAuthenticated() && request.resource.data.reporterUserId == request.auth.uid;
+      allow update, delete: if isValidId(reportId) && isModeratorOrAdmin();
     }
 
     // User Blocking
     match /userBlocks/{blockId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create: if isValidId(blockId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
       allow update: if false;
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
+      allow delete: if isValidId(blockId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
     }
 
     // Anime Follows
     match /animeFollows/{followId} {
-      allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isStaff());
+      allow create: if isValidId(followId) && isAuthenticated() && request.resource.data.userId == request.auth.uid;
       allow update: if false;
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
+      allow delete: if isValidId(followId) && isAuthenticated() && (resource.data.userId == request.auth.uid || isModeratorOrAdmin());
     }
 
     // System Announcements
     match /announcements/{announcementId} {
       allow read: if true;
-      allow write: if isModeratorOrAdmin();
+      allow write: if isValidId(announcementId) && isModeratorOrAdmin();
     }
 
     // Global Editable Site Settings & Branding
     match /siteSettings/{configDoc} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isValidId(configDoc) && isAdmin();
     }
 
     // CMS Collections
     match /cms_homepage_sections/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsHomepageSections/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_hero_banners/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsHeroBanners/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_schedule/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsSchedule/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_seasons/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsSeasons/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_genres/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsGenres/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_statuses/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsStatuses/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_years/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsYears/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_rating_ranges/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsRatingRanges/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsRatings/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_types/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsTypes/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_languages/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsLanguages/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_studios/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsStudios/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_navigation/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsNavigation/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_announcements/{docId} {
       allow read: if true;
-      allow write: if isModeratorOrAdmin();
+      allow write: if isValidId(docId) && isModeratorOrAdmin();
     }
     match /cmsAnnouncements/{docId} {
       allow read: if true;
-      allow write: if isModeratorOrAdmin();
+      allow write: if isValidId(docId) && isModeratorOrAdmin();
     }
     match /cms_seo_settings/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsSeoSettings/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_legal_pages/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsLegalPages/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_footer_config/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsFooterConfig/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_avatars/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cmsAvatars/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin();
+      allow write: if isValidId(docId) && isEditorOrAdmin();
     }
     match /cms_config/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin() || isModeratorOrAdmin();
+      allow write: if isValidId(docId) && (isEditorOrAdmin() || isModeratorOrAdmin());
     }
     match /cmsConfig/{docId} {
       allow read: if true;
-      allow write: if isEditorOrAdmin() || isModeratorOrAdmin();
+      allow write: if isValidId(docId) && (isEditorOrAdmin() || isModeratorOrAdmin());
     }
 
     // Admin Audit / Activity Logs - IMMUTABLE
     match /admin_activity_logs/{logId} {
       allow read: if isStaff();
-      allow create: if isStaff();
+      allow create: if isValidId(logId) && isStaff();
       allow update, delete: if false;
     }
     match /cmsAdminLogs/{logId} {
       allow read: if isStaff();
-      allow create: if isStaff();
+      allow create: if isValidId(logId) && isStaff();
       allow update, delete: if false;
     }
+
+    // Security Events - Authenticated & allowlisted event types only (blocks anonymous Firestore flooding)
     match /security_events/{eventId} {
       allow read: if isAdmin();
-      allow create: if request.resource.data.keys().hasAll(['eventType']) &&
+      allow create: if isValidId(eventId) &&
+        isAuthenticated() &&
+        request.resource.data.keys().hasAll(['eventType']) &&
+        request.resource.data.keys().hasOnly(['id', 'eventType', 'details', 'timestamp', 'clientTimestamp', 'url', 'uid']) &&
         request.resource.data.eventType is string &&
-        request.resource.data.eventType.size() <= 100;
+        request.resource.data.eventType in ['BRUTE_FORCE_TRIGGERED', 'UNAUTHORIZED_ACCESS', 'SUSPICIOUS_URL', 'SESSION_LOCKED'] &&
+        (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid);
       allow update, delete: if false;
     }
   }

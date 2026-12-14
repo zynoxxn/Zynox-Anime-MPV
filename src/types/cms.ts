@@ -121,6 +121,9 @@ export type HomepageLayout = 'grid' | 'carousel' | 'slider' | 'ranked';
 export type HomepageContentSource =
   | 'featured'
   | 'trending'
+  | 'classic'
+  | 'top_10'
+  | 'movies'
   | 'popular'
   | 'latest_episodes'
   | 'recently_added'
@@ -145,6 +148,7 @@ export interface CmsHomepageSection {
   manualAnimeIds?: string[];
   maxItems: number;
   audioLanguageFilter?: string; // e.g. 'all', 'hindi', 'sub'
+  blueprintVersion?: number;
 }
 
 export type NavigationTarget = 'header' | 'desktop_menu' | 'mobile_menu' | 'bottom_nav';

@@ -229,6 +229,8 @@ export async function createComment(data: {
 
             await createNotification({
               userId: parentData.userId,
+              senderId: data.userId,
+              parentCommentId: data.parentId,
               title: 'New Reply to Your Comment',
               message: `${data.userName} replied: "${content.slice(0, 80)}${
                 content.length > 80 ? '...' : ''

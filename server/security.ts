@@ -67,7 +67,7 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: https: data:",
-    "frame-src 'self' https: blob: data:",
+    "frame-src 'self' https: blob:",
     "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.google.com https://api.iconify.design",
     "object-src 'none'",
     "base-uri 'self'",
@@ -84,17 +84,15 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   // 4. Permissions Policy
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
 
-  // 5. Clickjacking Defense is governed by frame-ancestors in CSP directive above
-  // (allows AI Studio preview environment while preventing arbitrary malicious framing)
+  // 5. Cross-Origin isolation compatible with Firebase Auth popups
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
 
-  // 6. XSS Filter
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-
-  // 7. Strict-Transport-Security (HSTS) when on HTTPS
+  // 6. Strict-Transport-Security (HSTS) when on HTTPS
   if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   }
 
   next();
@@ -131,16 +129,22 @@ export function createRateLimiter(options: {
   }, 120000);
   cleanupTimer.unref();
 
+  const MAX_STORE_KEYS = 10000;
+
   return (req: Request, res: Response, next: NextFunction) => {
-    // Resolve client IP safely
-    const forwarded = req.headers['x-forwarded-for'];
-    const ip = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : req.ip || req.socket.remoteAddress || 'unknown';
+    // Use Express trust-proxy resolved req.ip (prevents trivial X-Forwarded-For spoofing)
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').trim();
     const key = `${req.baseUrl || req.path}:${ip}`;
     const now = Date.now();
 
     const record = store.get(key);
 
     if (!record || now > record.resetTime) {
+      if (store.size >= MAX_STORE_KEYS) {
+        // Evict oldest key to prevent memory exhaustion under distributed floods
+        const oldestKey = store.keys().next().value;
+        if (oldestKey) store.delete(oldestKey);
+      }
       store.set(key, { count: 1, resetTime: now + windowMs });
       res.setHeader('X-RateLimit-Limit', maxRequests);
       res.setHeader('X-RateLimit-Remaining', maxRequests - 1);
@@ -225,6 +229,25 @@ export function sanitizeString(val: any, maxLength = 1000): string {
   if (typeof val !== 'string') return '';
   return val
     .replace(/<[^>]*>?/gm, '') // Strip HTML tags
+    .replace(/[\u0000-\u001F\u007F]/g, ' ') // Strip control characters
     .trim()
     .slice(0, maxLength);
+}
+
+/**
+ * Validates an optional external link (only https:// or http:// allowed).
+ */
+export function sanitizeSafeHttpUrl(val: any, maxLength = 500): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim().slice(0, maxLength);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }

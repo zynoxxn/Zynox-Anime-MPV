@@ -110,8 +110,23 @@ async function verifyViaGoogleCert(token: string, projectId: string): Promise<De
   const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
   const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
 
+  if (header.alg !== 'RS256') {
+    throw new Error('Unsupported token signing algorithm');
+  }
+
   if (!header.kid) {
     throw new Error('Token header missing key ID (kid)');
+  }
+
+  // Strictly validate audience, issuer, and subject to prevent cross-project token acceptance
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  if (payload.aud !== projectId || payload.iss !== expectedIssuer) {
+    throw new Error('Token audience or issuer mismatch');
+  }
+
+  const subject = payload.sub || payload.user_id;
+  if (!subject || typeof subject !== 'string' || subject.length > 128) {
+    throw new Error('Invalid token subject');
   }
 
   const certs = await fetchGooglePublicCerts();
@@ -128,15 +143,18 @@ async function verifyViaGoogleCert(token: string, projectId: string): Promise<De
   }
 
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < now) {
+  if (!payload.exp || payload.exp < now) {
     const expired = new Error('auth/id-token-expired');
     (expired as any).code = 'auth/id-token-expired';
     throw expired;
   }
+  if (payload.iat && payload.iat > now + 300) {
+    throw new Error('Token issued-at timestamp is invalid');
+  }
 
   return {
-    uid: payload.sub || payload.user_id,
-    sub: payload.sub || payload.user_id,
+    uid: subject,
+    sub: subject,
     email: payload.email,
     email_verified: Boolean(payload.email_verified),
     name: payload.name,
@@ -303,30 +321,80 @@ export async function authenticateUser(
 }
 
 /**
+ * Optional authentication middleware: attaches verified req.user when a valid Bearer token
+ * is supplied, or proceeds anonymously without trusting client-supplied identity fields.
+ */
+export async function optionalAuthenticateUser(
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction
+) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return next();
+  }
+  const token = authHeader.split('Bearer ')[1]?.trim();
+  if (!token) return next();
+
+  try {
+    req.user = await verifyFirebaseIdTokenResilient(token);
+  } catch {
+    // Proceed unauthenticated if token is invalid/expired on optional endpoints
+    req.user = undefined;
+  }
+  next();
+}
+
+/**
+ * Checks whether the given user possesses verified Super Administrator privileges.
+ */
+export async function checkUserIsSuperAdmin(user: DecodedIdToken): Promise<boolean> {
+  if (!user || !user.uid) return false;
+
+  const email = (user.email || '').toLowerCase().trim();
+  if (email === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase() && user.email_verified === true) {
+    return true;
+  }
+
+  if (user.role === 'super_admin') {
+    return true;
+  }
+
+  try {
+    const db = getAdminDb();
+    const userDoc = await db.collection('users').doc(user.uid).get();
+    if (userDoc.exists && userDoc.data()?.role === 'super_admin') {
+      return true;
+    }
+  } catch {
+    // Continue
+  }
+
+  return false;
+}
+
+/**
  * Checks whether the given user possesses verified administrator privileges.
  */
 export async function checkUserIsAdmin(user: DecodedIdToken): Promise<boolean> {
   if (!user || !user.uid) return false;
 
-  const email = (user.email || '').toLowerCase().trim();
-
-  // 1. Primary super admin email match
-  if (email === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase()) {
+  if (await checkUserIsSuperAdmin(user)) {
     return true;
   }
 
-  // 2. Custom claims check (admin: true or role: 'admin')
-  if (user.admin === true || user.role === 'admin') {
+  // Custom claims check (admin: true or role: 'admin' | 'super_admin')
+  if (user.admin === true || user.role === 'admin' || user.role === 'super_admin') {
     return true;
   }
 
-  // 3. Check Firestore users collection as verification fallback
+  // Check Firestore users collection as verification fallback
   try {
     const db = getAdminDb();
     const userDoc = await db.collection('users').doc(user.uid).get();
     if (userDoc.exists) {
       const data = userDoc.data();
-      if (data?.role === 'admin') {
+      if (data?.role === 'admin' || data?.role === 'super_admin') {
         return true;
       }
     }
@@ -355,13 +423,40 @@ export async function requireAdmin(
 
   const isAdmin = await checkUserIsAdmin(req.user);
   if (!isAdmin) {
-    const forwarded = req.headers['x-forwarded-for'];
-    const ip = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : req.ip;
-    console.warn(`[SECURITY] Unauthorized admin attempt by UID: ${req.user.uid} (${req.user.email}) from IP: ${ip}`);
+    console.warn(`[SECURITY] Unauthorized admin attempt by UID: ${req.user.uid} from IP: ${req.ip}`);
 
     return res.status(403).json({
       error: 'Forbidden: Administrator privileges required to access this resource.',
       code: 'FORBIDDEN_ADMIN_REQUIRED',
+    });
+  }
+
+  req.isAdminUser = true;
+  next();
+}
+
+/**
+ * Middleware: Strictly requires verified Super Administrator privileges for sensitive
+ * role changes and account deletions.
+ */
+export async function requireSuperAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  if (!req.user) {
+    return res.status(401).json({
+      error: 'Unauthorized: User is not authenticated.',
+      code: 'AUTH_REQUIRED',
+    });
+  }
+
+  const isSuper = await checkUserIsSuperAdmin(req.user);
+  if (!isSuper) {
+    console.warn(`[SECURITY] Unauthorized super-admin attempt by UID: ${req.user.uid} from IP: ${req.ip}`);
+    return res.status(403).json({
+      error: 'Forbidden: Super Administrator privileges required for this action.',
+      code: 'FORBIDDEN_SUPER_ADMIN_REQUIRED',
     });
   }
 

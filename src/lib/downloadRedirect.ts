@@ -131,6 +131,9 @@ export function getAllEpisodeDownloadMirrors(
       if (host.includes('vidmoly')) return 'Vidmoly';
       if (host.includes('mp4upload')) return 'Mp4Upload';
       if (host.includes('gofile')) return 'Gofile';
+      if (host.includes('short.ink') || host.includes('short.icu') || host.includes('abyss')) {
+        return 'Abyss Download';
+      }
       return host || fallback;
     } catch {
       return fallback;
@@ -357,7 +360,24 @@ export function executeDownloadRedirect(
     finalUrl = `https://drive.google.com/uc?export=download&id=${driveMatch[1]}`;
   }
 
-  const isDirectFile = /\.(mp4|mkv|webm|mov|zip|rar)(\?|$)/i.test(finalUrl);
+  // Convert Pixeldrain /u/ID into direct file download URL
+  const pixeldrainMatch = finalUrl.match(/pixeldrain\.com\/u\/([a-zA-Z0-9_-]+)/i);
+  if (pixeldrainMatch && pixeldrainMatch[1]) {
+    finalUrl = `https://pixeldrain.com/api/file/${pixeldrainMatch[1]}?download`;
+  }
+
+  // Convert Dropbox share link (?dl=0) into direct download (?dl=1)
+  if (/dropbox\.com\//i.test(finalUrl)) {
+    finalUrl = finalUrl.includes('dl=0')
+      ? finalUrl.replace('dl=0', 'dl=1')
+      : finalUrl.includes('dl=1')
+        ? finalUrl
+        : `${finalUrl}${finalUrl.includes('?') ? '&' : '?'}dl=1`;
+  }
+
+  const isDirectFile =
+    /\.(mp4|mkv|webm|mov|zip|rar)(\?|$)/i.test(finalUrl) ||
+    /pixeldrain\.com\/api\/file\//i.test(finalUrl);
 
   if (onMessage) {
     onMessage(`Opening download link${label ? ` for ${label}` : ''}...`);

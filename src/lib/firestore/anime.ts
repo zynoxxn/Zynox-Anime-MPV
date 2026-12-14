@@ -385,27 +385,52 @@ export async function getPublishedAnimes(forceFresh: boolean = false): Promise<A
       // 1. Fetch deleted IDs with quick 800ms timeout
       await withTimeout(fetchDeletedAnimeIds(), 800, new Set<string>());
 
-      // 2. Fetch published animes directly from 'anime'
+      // 2. Fetch published animes across supported collections ('anime', 'Anime', 'animes')
       const allDocs: any[] = [];
       const seenDocIds = new Set<string>();
+      const collectionNames = ['anime', 'Anime', 'animes'];
 
-      try {
-        const q = query(
-          collection(db, ANIME_COLLECTION),
-          where('published', '==', true),
-          limit(250)
-        );
-        const snapshot = await withTimeout(getDocs(q), 3500, null);
-        if (snapshot && !snapshot.empty) {
-          for (const docSnap of snapshot.docs) {
-            if (!seenDocIds.has(docSnap.id)) {
+      const addSnapDocs = (snapshot: any) => {
+        if (!snapshot || snapshot.empty) return;
+        for (const docSnap of snapshot.docs) {
+          if (!seenDocIds.has(docSnap.id)) {
+            const data = docSnap.data();
+            if (data && data.published !== false && data.isDeleted !== true) {
               seenDocIds.add(docSnap.id);
               allDocs.push(docSnap);
             }
           }
         }
-      } catch (err) {
-        console.warn('Direct anime query fallback:', err);
+      };
+
+      await Promise.allSettled(
+        collectionNames.map(async (coll) => {
+          try {
+            const q = query(
+              collection(db, coll),
+              where('published', '==', true),
+              limit(250)
+            );
+            const snapshot = await withTimeout(getDocs(q), 3500, null);
+            addSnapDocs(snapshot);
+          } catch (err) {
+            if (coll === ANIME_COLLECTION) {
+              console.warn('Direct anime query fallback:', err);
+            }
+          }
+        })
+      );
+
+      // Supplement with unfiltered read when permitted (catches legacy docs missing explicit published:true)
+      try {
+        const fullSnap = await withTimeout(
+          getDocs(query(collection(db, ANIME_COLLECTION), limit(250))),
+          2000,
+          null
+        );
+        addSnapDocs(fullSnap);
+      } catch {
+        // Expected for non-admin users when collection contains draft documents
       }
 
       if (allDocs.length > 0) {
@@ -829,103 +854,111 @@ export interface SearchAnimeOptions {
   expandSeasons?: boolean;
 }
 
-export function expandAnimeSeasons(animes: Anime[]): Anime[] {
-  if (!animes || animes.length === 0) return [];
-  const expanded: Anime[] = [];
+function getSeasonTimestamp(raw: any): number {
+  if (!raw) return 0;
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string') {
+    const t = Date.parse(raw);
+    return isNaN(t) ? 0 : t;
+  }
+  if (typeof raw?.toMillis === 'function') return raw.toMillis();
+  if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+  return 0;
+}
 
-  for (const a of animes) {
-    if (!a) continue;
-    const list = Array.isArray(a.seasonsList) ? a.seasonsList : [];
+export function getLatestSeasonEntry(anime: Partial<Anime> | null | undefined) {
+  const list = Array.isArray(anime?.seasonsList) ? anime.seasonsList : [];
+  if (list.length === 0) return null;
 
-    if (list.length > 0) {
-      const sortedSeasons = [...list].sort(
-        (x, y) => (Number(x.seasonNumber) || 1) - (Number(y.seasonNumber) || 1)
+  const sortedDesc = list
+    .map((s, idx) => ({ s, idx }))
+    .sort((a, b) => {
+      const numDiff = (Number(b.s.seasonNumber) || 0) - (Number(a.s.seasonNumber) || 0);
+      if (numDiff !== 0) return numDiff;
+      const timeDiff =
+        Math.max(getSeasonTimestamp(b.s.createdAt), getSeasonTimestamp(b.s.updatedAt)) -
+        Math.max(getSeasonTimestamp(a.s.createdAt), getSeasonTimestamp(a.s.updatedAt));
+      if (timeDiff !== 0) return timeDiff;
+      return b.idx - a.idx;
+    });
+
+  return sortedDesc[0]?.s || null;
+}
+
+/**
+ * Returns the poster of the latest added/highest-numbered season in `seasonsList`,
+ * falling back to earlier seasons with a poster and then the base anime poster.
+ */
+export function getLatestSeasonPoster(anime: Partial<Anime> | null | undefined): string {
+  if (!anime) return '';
+  const list = Array.isArray(anime.seasonsList) ? anime.seasonsList : [];
+
+  if (list.length > 0) {
+    if (anime.activeSeasonNumber) {
+      const activeSeason = list.find(
+        (s) => Number(s.seasonNumber) === Number(anime.activeSeasonNumber)
       );
-      const baseTitle = cleanAnimeTitle(a.title);
-
-      for (const s of sortedSeasons) {
-        const sNum = Number(s.seasonNumber) || 1;
-        const rawSeasonTitle = (s.title || '').trim() || `Season ${sNum}`;
-        let fullSeasonTitle = rawSeasonTitle;
-
-        if (baseTitle && !rawSeasonTitle.toLowerCase().includes(baseTitle.toLowerCase())) {
-          if (/^season\s*\d+/i.test(rawSeasonTitle)) {
-            fullSeasonTitle = `${baseTitle} ${rawSeasonTitle}`;
-          } else {
-            fullSeasonTitle = `${baseTitle} Season ${sNum}: ${rawSeasonTitle}`;
-          }
-        } else {
-          fullSeasonTitle = cleanAnimeTitle(rawSeasonTitle) || `${baseTitle} Season ${sNum}`;
-        }
-
-        const linkedSlug = s.slug && s.slug.trim() ? s.slug.trim() : '';
-        const usesLinkedSlug = Boolean(linkedSlug && linkedSlug !== a.slug);
-        const seasonPoster = s.poster || a.poster;
-        const seasonBanner = s.banner || a.banner || seasonPoster;
-
-        expanded.push({
-          ...a,
-          id: `${a.id || a.slug}-season-${sNum}`,
-          baseAnimeId: a.baseAnimeId || a.id || a.slug,
-          slug: usesLinkedSlug ? linkedSlug : a.slug,
-          title: fullSeasonTitle,
-          poster: seasonPoster,
-          posterUrl: seasonPoster,
-          banner: seasonBanner,
-          bannerUrl: seasonBanner,
-          activeSeasonNumber: usesLinkedSlug ? undefined : sNum,
-          seasonTitle: rawSeasonTitle,
-          year: s.year || a.year,
-          totalEpisodes: s.totalEpisodes || a.totalEpisodes,
-          status: (s.status as any) || a.status,
-          description: s.description || a.description,
-        });
+      if (activeSeason?.poster && activeSeason.poster.trim()) {
+        return activeSeason.poster.trim();
       }
-    } else {
-      expanded.push(a);
+    }
+
+    const sortedDesc = list
+      .map((s, idx) => ({ s, idx }))
+      .sort((a, b) => {
+        const numDiff = (Number(b.s.seasonNumber) || 0) - (Number(a.s.seasonNumber) || 0);
+        if (numDiff !== 0) return numDiff;
+        const timeDiff =
+          Math.max(getSeasonTimestamp(b.s.createdAt), getSeasonTimestamp(b.s.updatedAt)) -
+          Math.max(getSeasonTimestamp(a.s.createdAt), getSeasonTimestamp(a.s.updatedAt));
+        if (timeDiff !== 0) return timeDiff;
+        return b.idx - a.idx;
+      });
+
+    for (const { s } of sortedDesc) {
+      const candidate = (s.poster || '').trim();
+      if (candidate) return candidate;
     }
   }
 
-  return expanded;
+  return (anime.poster || anime.posterUrl || '').trim();
+}
+
+export function applyLatestSeasonPoster(anime: Anime): Anime {
+  const latestPoster = getLatestSeasonPoster(anime);
+  if (!latestPoster || latestPoster === anime.poster) return anime;
+  return {
+    ...anime,
+    poster: latestPoster,
+    posterUrl: latestPoster,
+  };
+}
+
+export function expandAnimeSeasons(animes: Anime[]): Anime[] {
+  if (!animes || animes.length === 0) return [];
+  return animes.filter(Boolean).map(applyLatestSeasonPoster);
 }
 
 export async function searchAndFilterAnimes(options: SearchAnimeOptions = {}): Promise<Anime[]> {
   try {
     const all = await getPublishedAnimes();
-    let filtered = [...all];
+    let filtered = all.map(applyLatestSeasonPoster);
 
     if (options.query && options.query.trim()) {
       const q = options.query.trim().toLowerCase();
-      const seasonExploded: Anime[] = [];
-
-      filtered.forEach((a) => {
+      filtered = filtered.filter((a) => {
         const titleMatch = (a.title || '').toLowerCase().includes(q);
         const altMatch = a.altTitles?.some((alt) => (alt || '').toLowerCase().includes(q));
         const descMatch = (a.description || '').toLowerCase().includes(q);
         const studioMatch = (a.studio || '').toLowerCase().includes(q);
         const genreMatch = a.genres?.some((g) => (g || '').toLowerCase().includes(q));
-        const hasBaseMatch = titleMatch || altMatch || descMatch || studioMatch || genreMatch;
-
-        // If anime has multiple seasons configured, return individual seasons as distinct search entries
-        if (a.seasonsList && a.seasonsList.length > 0) {
-          const perSeason = expandAnimeSeasons([a]);
-          perSeason.forEach((entry) => {
-            const seasonTitleMatch =
-              (entry.title || '').toLowerCase().includes(q) ||
-              (entry.seasonTitle || '').toLowerCase().includes(q);
-            const seasonDescMatch = (entry.description || '').toLowerCase().includes(q);
-            if (hasBaseMatch || seasonTitleMatch || seasonDescMatch) {
-              seasonExploded.push(entry);
-            }
-          });
-        } else if (hasBaseMatch) {
-          seasonExploded.push(a);
-        }
+        const seasonMatch = a.seasonsList?.some(
+          (s) =>
+            (s.title || '').toLowerCase().includes(q) ||
+            (s.description || '').toLowerCase().includes(q)
+        );
+        return Boolean(titleMatch || altMatch || descMatch || studioMatch || genreMatch || seasonMatch);
       });
-
-      filtered = seasonExploded;
-    } else if (options.expandSeasons) {
-      filtered = expandAnimeSeasons(filtered);
     }
 
     if (options.genre && options.genre !== 'ALL') {

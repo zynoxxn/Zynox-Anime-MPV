@@ -10,7 +10,11 @@ import {
   isFavoriteCached,
   getAnimeWatchlistStatusCached,
 } from '../lib/firestore/user-activity';
-import { cleanAnimeTitle, getAnimeUploadTimestamp } from '../lib/firestore/anime';
+import {
+  cleanAnimeTitle,
+  getAnimeUploadTimestamp,
+  getLatestSeasonPoster,
+} from '../lib/firestore/anime';
 import { formatCardAudioLabel, formatCardEpisodesBadge } from '../lib/format-meta';
 import {
   getOptimizedImageUrl,
@@ -42,8 +46,9 @@ const AnimeCardComponent: React.FC<AnimeCardProps> = ({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const hoverTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  const optimizedPoster = getOptimizedImageUrl(anime.poster, { width: 240, fallbackType: 'poster' });
-  const posterSrcSet = getOptimizedPosterSrcSet(anime.poster);
+  const displayPoster = getLatestSeasonPoster(anime);
+  const optimizedPoster = getOptimizedImageUrl(displayPoster, { width: 240, fallbackType: 'poster' });
+  const posterSrcSet = getOptimizedPosterSrcSet(displayPoster);
   const [imageLoaded, setImageLoaded] = useState(() => isImagePreloaded(optimizedPoster));
   const [isHovered, setIsHovered] = useState(false);
   const [popoverAlign, setPopoverAlign] = useState<'left' | 'right'>('right');
@@ -89,7 +94,7 @@ const AnimeCardComponent: React.FC<AnimeCardProps> = ({
         anime.id || anime.slug,
         anime.slug,
         anime.title,
-        anime.poster,
+        displayPoster,
         anime.genres || []
       );
       onShowMessage?.(nextFav ? 'Added to favorites!' : 'Removed from favorites');
@@ -120,7 +125,7 @@ const AnimeCardComponent: React.FC<AnimeCardProps> = ({
           animeKey,
           anime.slug,
           anime.title,
-          anime.poster,
+          displayPoster,
           newStatus,
           anime.genres || [],
           anime.rating || 0
@@ -194,7 +199,7 @@ const AnimeCardComponent: React.FC<AnimeCardProps> = ({
         )}
 
         {/* Poster Image (<= 240px width, lazy, async) */}
-        {anime.poster ? (
+        {displayPoster ? (
           <img
             ref={imgRef}
             src={optimizedPoster}
@@ -238,16 +243,23 @@ const AnimeCardComponent: React.FC<AnimeCardProps> = ({
           />
         )}
 
-        {/* Total Episodes Badge at Bottom-Right Corner */}
-        <span
-          aria-label={epBadge.prefix ? `${epBadge.count} total episodes` : epBadge.fullLabel}
+        {/* Season & Total Episodes as two separate boxes at Bottom-Right Corner */}
+        <div
+          aria-label={epBadge.fullLabel}
           className={`absolute ${
             progressPercentage !== undefined && progressPercentage > 0 ? 'bottom-2' : 'bottom-1.5'
-          } right-1.5 z-10 inline-flex items-center gap-[3px] px-1.5 py-[2px] rounded-[5px] bg-[#050A14] border border-[#243B61] text-[10px] font-bold leading-[13px] tracking-tight text-white shadow-[0_2px_6px_rgba(0,0,0,0.85)] pointer-events-none`}
+          } right-1.5 z-10 inline-flex items-center gap-1 pointer-events-none`}
         >
-          {epBadge.prefix && <span className="text-[#3B9BFF]">{epBadge.prefix}</span>}
-          <span className="tabular-nums">{epBadge.count}</span>
-        </span>
+          {epBadge.seasonLabel && (
+            <span className="inline-flex items-center px-1.5 py-[2px] rounded-[5px] bg-[#0B192E] border border-[#243B61] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-[#E2E8F0] tabular-nums shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+              {epBadge.seasonLabel}
+            </span>
+          )}
+          <span className="inline-flex items-center gap-[2.5px] px-1.5 py-[2px] rounded-[5px] bg-[#050A14] border border-[#1E4B8A] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-white shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+            {epBadge.prefix && <span className="text-[#3B9BFF]">{epBadge.prefix}</span>}
+            <span className="tabular-nums">{epBadge.count}</span>
+          </span>
+        </div>
 
         {/* Progress Bar (only when provided) */}
         {progressPercentage !== undefined && progressPercentage > 0 && (

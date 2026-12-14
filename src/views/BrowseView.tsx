@@ -7,10 +7,17 @@ import {
   cleanAnimeTitle,
   getAnimeUploadTimestamp,
   isHentaiAnime,
-  expandAnimeSeasons,
+  applyLatestSeasonPoster,
+  getLatestSeasonPoster,
+  getLatestSeasonEntry,
 } from '../lib/firestore/anime';
-import { getCmsGenres, getCmsSiteSettings } from '../lib/firestore/cms';
-import { formatCardAudioLabel } from '../lib/format-meta';
+import {
+  getCmsGenres,
+  getCmsSiteSettings,
+  getCmsHomepageSections,
+  getCachedHomepageSections,
+} from '../lib/firestore/cms';
+import { formatCardAudioLabel, formatCardEpisodesBadge } from '../lib/format-meta';
 import {
   getOptimizedImageUrl,
   getOptimizedPosterSrcSet,
@@ -43,6 +50,7 @@ interface BrowseViewProps {
   initialStatus?: string;
   initialLanguage?: string;
   initialLetter?: string;
+  initialClassicOnly?: boolean;
 }
 
 const PAGE_SIZE = 24;
@@ -55,6 +63,7 @@ const DEFAULT_GENRES = [
 
 const QUICK_CHIPS = [
   'All',
+  'Classic',
   'Hindi Dub',
   'Sub',
   'Movies',
@@ -71,12 +80,14 @@ const ExploreCard: React.FC<{
   anime: Anime;
   navigate: (path: string) => void;
 }> = React.memo(({ anime, navigate }) => {
-  const optimizedPoster = getOptimizedImageUrl(anime.poster, { width: 240, fallbackType: 'poster' });
-  const posterSrcSet = getOptimizedPosterSrcSet(anime.poster);
+  const displayPoster = getLatestSeasonPoster(anime);
+  const optimizedPoster = getOptimizedImageUrl(displayPoster, { width: 240, fallbackType: 'poster' });
+  const posterSrcSet = getOptimizedPosterSrcSet(displayPoster);
   const [imageLoaded, setImageLoaded] = useState(() => isImagePreloaded(optimizedPoster));
 
   const ratingValue = anime.rating ? Number(anime.rating).toFixed(1) : '8.5';
   const displayLanguage = formatCardAudioLabel(anime);
+  const epBadge = formatCardEpisodesBadge(anime);
   const cleanTitle = cleanAnimeTitle(anime.title);
   const uploadTs = getAnimeUploadTimestamp(anime);
   const isNewWithin7Days = uploadTs > 0 && Date.now() - uploadTs <= 7 * 24 * 60 * 60 * 1000;
@@ -84,11 +95,7 @@ const ExploreCard: React.FC<{
   const handleClick = () => {
     const slug = (anime.slug || anime.id || '').trim();
     if (!slug) return;
-    navigate(
-      anime.activeSeasonNumber
-        ? `/anime/${encodeURIComponent(slug)}?season=${anime.activeSeasonNumber}`
-        : `/anime/${encodeURIComponent(slug)}`
-    );
+    navigate(`/anime/${encodeURIComponent(slug)}`);
   };
 
   return (
@@ -102,7 +109,7 @@ const ExploreCard: React.FC<{
           <div className="absolute inset-0 bg-[#0B1324] animate-pulse" />
         )}
 
-        {anime.poster ? (
+        {displayPoster ? (
           <img
             src={optimizedPoster}
             srcSet={posterSrcSet}
@@ -135,14 +142,21 @@ const ExploreCard: React.FC<{
           </div>
         )}
 
-        {anime.activeSeasonNumber && (
-          <>
-            <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#050A14]/90 via-[#050A14]/40 to-transparent pointer-events-none" />
-            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0B1324] text-white border border-[#2A3A57] text-[10px] font-bold leading-none pointer-events-none shadow-md">
-              S{anime.activeSeasonNumber}
+        {/* Season & Total Episodes as two separate boxes at Bottom-Right Corner */}
+        <div
+          aria-label={epBadge.fullLabel}
+          className="absolute bottom-1.5 right-1.5 z-10 inline-flex items-center gap-1 pointer-events-none"
+        >
+          {epBadge.seasonLabel && (
+            <span className="inline-flex items-center px-1.5 py-[2px] rounded-[5px] bg-[#0B192E] border border-[#243B61] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-[#E2E8F0] tabular-nums shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+              {epBadge.seasonLabel}
             </span>
-          </>
-        )}
+          )}
+          <span className="inline-flex items-center gap-[2.5px] px-1.5 py-[2px] rounded-[5px] bg-[#050A14] border border-[#1E4B8A] text-[9.5px] sm:text-[10px] font-bold leading-[13px] tracking-tight text-white shadow-[0_2px_6px_rgba(0,0,0,0.85)] whitespace-nowrap">
+            {epBadge.prefix && <span className="text-[#3B9BFF]">{epBadge.prefix}</span>}
+            <span className="tabular-nums">{epBadge.count}</span>
+          </span>
+        </div>
 
         {isNewWithin7Days && (
           <span
@@ -162,19 +176,12 @@ const ExploreCard: React.FC<{
           {cleanTitle}
         </h3>
 
-        {anime.activeSeasonNumber ? (
-          <p className="text-[11px] leading-[15px] text-[#94A3B8] font-normal truncate">
-            {anime.totalEpisodes ? `${anime.totalEpisodes} Eps` : `Season ${anime.activeSeasonNumber}`}
-            {anime.year ? ` · ${anime.year}` : ''}
-          </p>
-        ) : (
-          <p className="text-[11px] leading-[15px] text-[#94A3B8] font-normal truncate flex items-center gap-1 min-w-0">
-            <span className="truncate">{displayLanguage}</span>
-            <span className="shrink-0">·</span>
-            <Star className="w-2.5 h-2.5 text-[#F59E0B] fill-[#F59E0B] shrink-0" />
-            <span className="shrink-0 tabular-nums">{ratingValue}</span>
-          </p>
-        )}
+        <p className="text-[11px] leading-[15px] text-[#94A3B8] font-normal truncate flex items-center gap-1 min-w-0">
+          <span className="truncate">{displayLanguage}</span>
+          <span className="shrink-0">·</span>
+          <Star className="w-2.5 h-2.5 text-[#F59E0B] fill-[#F59E0B] shrink-0" />
+          <span className="shrink-0 tabular-nums">{ratingValue}</span>
+        </p>
       </div>
     </div>
   );
@@ -436,6 +443,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
   initialStatus = '',
   initialLanguage = '',
   initialLetter = 'all',
+  initialClassicOnly = false,
 }) => {
   // Read params from current URL
   const getUrlParam = (key: string, fallback: string = ''): string => {
@@ -453,6 +461,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
 
   // Quick Chip State (single-select shortcut)
   const [quickChip, setQuickChip] = useState<QuickChip>(() => {
+    if (initialClassicOnly || getUrlParam('classic') === 'true') return 'Classic';
     const val = getUrlParam('chip');
     if (val && (QUICK_CHIPS as readonly string[]).includes(val)) return val as QuickChip;
     const lang = getUrlParam('language', initialLanguage);
@@ -497,6 +506,13 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
   const [catalog, setCatalog] = useState<Anime[]>(initialCached);
   const [loading, setLoading] = useState<boolean>(initialCached.length === 0);
   const [cmsGenres, setCmsGenres] = useState<CmsGenre[]>([]);
+  const [classicAnimeIds, setClassicAnimeIds] = useState<string[]>(() => {
+    const cachedSections = getCachedHomepageSections();
+    const classicSec = cachedSections.find(
+      (s) => s.contentSource === 'classic' || s.key === 'classic_anime'
+    );
+    return Array.isArray(classicSec?.manualAnimeIds) ? classicSec.manualAnimeIds : [];
+  });
 
   // Infinite Scroll Pagination State (24 items per page)
   const [displayCount, setDisplayCount] = useState<number>(PAGE_SIZE);
@@ -511,11 +527,16 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Load catalog, genres and site settings
+  // Load catalog, genres, homepage classic config, and site settings
   useEffect(() => {
     let isMounted = true;
-    Promise.allSettled([getPublishedAnimes(), getCmsGenres(), getCmsSiteSettings()])
-      .then(([animesRes, genresRes, settingsRes]) => {
+    Promise.allSettled([
+      getPublishedAnimes(),
+      getCmsGenres(),
+      getCmsSiteSettings(),
+      getCmsHomepageSections(),
+    ])
+      .then(([animesRes, genresRes, settingsRes, sectionsRes]) => {
         if (!isMounted) return;
         if (animesRes.status === 'fulfilled' && animesRes.value.length > 0) {
           setCatalog(animesRes.value);
@@ -525,6 +546,14 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
         }
         if (settingsRes.status === 'fulfilled') {
           setShowAdultGenres(Boolean((settingsRes.value as any)?.showAdultGenres));
+        }
+        if (sectionsRes.status === 'fulfilled' && Array.isArray(sectionsRes.value)) {
+          const classicSec = sectionsRes.value.find(
+            (s) => s.contentSource === 'classic' || s.key === 'classic_anime'
+          );
+          setClassicAnimeIds(
+            Array.isArray(classicSec?.manualAnimeIds) ? classicSec.manualAnimeIds : []
+          );
         }
       })
       .catch((err) => console.error('Explore loadData error:', err))
@@ -603,7 +632,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
       selectedGenres.some((g) => g.toLowerCase() === 'hentai') ||
       debouncedQuery.toLowerCase().includes('hentai');
 
-    return expandAnimeSeasons(catalog).filter((anime) => {
+    return catalog.map(applyLatestSeasonPoster).filter((anime) => {
       // 1. Published check
       if (anime.published === false) return false;
 
@@ -617,16 +646,30 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
         const altMatch = anime.altTitles?.some((alt) => (alt || '').toLowerCase().includes(q));
         const studioMatch = (anime.studio || '').toLowerCase().includes(q);
         const genreMatch = anime.genres?.some((g) => (g || '').toLowerCase().includes(q));
-        if (!titleMatch && !altMatch && !studioMatch && !genreMatch) return false;
+        const seasonMatch = anime.seasonsList?.some((s) =>
+          (s.title || '').toLowerCase().includes(q)
+        );
+        if (!titleMatch && !altMatch && !studioMatch && !genreMatch && !seasonMatch) return false;
       }
 
       // 4. Quick Chip single-select filter
       if (quickChip !== 'All') {
         const rawAudio = (anime.audioLanguage || (anime as any).language || '').toLowerCase();
         const aType = (anime.type || 'TV').toLowerCase();
-        const aStatus = (anime.status || 'ongoing').toLowerCase();
+        const aStatus = (getLatestSeasonEntry(anime)?.status || anime.status || 'ongoing').toLowerCase();
 
         switch (quickChip) {
+          case 'Classic': {
+            const classicSet = new Set(classicAnimeIds);
+            const baseId = anime.baseAnimeId || anime.id || '';
+            const isClassic =
+              Boolean(anime.classic || anime.isClassic) ||
+              (baseId ? classicSet.has(baseId) : false) ||
+              (anime.id ? classicSet.has(anime.id) : false) ||
+              (anime.slug ? classicSet.has(anime.slug) : false);
+            if (!isClassic) return false;
+            break;
+          }
           case 'Hindi Dub': {
             const hasHindi =
               rawAudio.includes('hindi') ||
@@ -701,7 +744,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
       // Default: 'popular' (views count)
       return (b.viewsCount || 0) - (a.viewsCount || 0) || (Number(b.rating) || 0) - (Number(a.rating) || 0);
     });
-  }, [catalog, debouncedQuery, quickChip, selectedGenres, selectedYear, selectedLetter, sortBy]);
+  }, [catalog, classicAnimeIds, debouncedQuery, quickChip, selectedGenres, selectedYear, selectedLetter, sortBy]);
 
   // Reset pagination on filter change
   useEffect(() => {
@@ -850,7 +893,12 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
   }, [isSheetOpen]);
 
   usePageSeo({
-    title: debouncedQuery ? `Search: "${debouncedQuery}" — ZYNOX ANIME` : 'Explore Anime — ZYNOX ANIME',
+    title:
+      quickChip === 'Classic'
+        ? 'Classic Anime — ZYNOX ANIME'
+        : debouncedQuery
+        ? `Search: "${debouncedQuery}" — ZYNOX ANIME`
+        : 'Explore Anime — ZYNOX ANIME',
     description: 'Explore and stream anime series & movies in Hindi Dub & English Sub with ultra-fast streaming on ZYNOX ANIME.',
     ogType: 'website',
   });
@@ -859,10 +907,10 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
 
   return (
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-3.5">
-      {/* 1. TITLE: Exactly "Explore" */}
+      {/* 1. TITLE */}
       <div>
         <h1 className="text-[24px] font-bold text-white tracking-tight leading-none">
-          Explore
+          {quickChip === 'Classic' ? 'Classic Anime' : 'Explore'}
         </h1>
       </div>
 
